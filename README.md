@@ -1,0 +1,85 @@
+# Experiment Inspector
+
+Version 0.2.0 alpha. A Chrome extension that reads existing experiment assignment evidence from the page you choose to inspect.
+
+The package contains a prebuilt extension in `dist/`, TypeScript and React source, the specification, synthetic test pages, and reproducible build and test scripts.
+
+## Load the extension
+
+1. [Download the repository ZIP](https://github.com/GaetanJuvin/detect-experiment-extensions/archive/refs/heads/main.zip) and extract it into a folder you will keep on your computer, or clone this repository.
+2. In desktop Chrome, open `chrome://extensions`.
+3. Enable **Developer mode**.
+4. Click **Load unpacked** and select the `dist` folder inside the extracted or cloned repository. For a GitHub ZIP, this is usually `detect-experiment-extensions-main/dist`. Select the folder containing `manifest.json`.
+5. Open a normal website. Click the Extensions puzzle icon and choose **Experiment Inspector**. You can pin it to the toolbar.
+
+Opening the popup grants temporary access to that tab and starts a scan. **Refresh** takes a new snapshot. **Save snapshot** retains a report on this computer; **Saved** reopens or deletes it. **Export JSON** downloads normalized evidence for the selected report.
+
+You do not need Node.js or npm to load the prebuilt extension. Chrome 120 or later is required. The alpha is not published in the Chrome Web Store.
+
+## What the first three adapters inspect
+
+| Provider | Existing evidence read | Interpretation |
+| --- | --- | --- |
+| Optimizely Web | Experiment states, relevant campaign holdback where available, historical variation map | Current assignment and explicit holdback remain separate from rendering or exposure. Historical mappings stay historical. |
+| AB Tasty | Current-page campaign map, campaign results, already-recorded execution events | Preserve accepted, pending, rejected, redirected, and conflicting states. Personalizations and patches do not automatically count as experiments. |
+| VWO / Wingify | Recognized legacy and current assignment, exclusion, and pending-choice cookies | Stored evidence with unknown current activity. Conflicting aliases remain conflicting. Campaign kind stays unknown. |
+
+The extension can display several providers and several findings on one page. Its participating-experiment count includes only current experiment records with supported participation evidence. A vendor signature alone appears in coverage, not as a fabricated assignment.
+
+These adapters have been checked against controlled synthetic fixtures. Compatibility with actual vendor deployments still requires controlled live validation. See `VALIDATION.md` for the exact checks completed and remaining.
+
+## Scope and limits
+
+- Each scan inspects the top-level page, not cross-origin frames, all browsing tabs, or browser history.
+- Decisions made entirely on a server may leave no readable browser evidence. An empty result does not establish that a site has no experiments.
+- Snapshot evidence cannot prove that a change rendered, remained visible, affected a price, or was seen by a person.
+- Scans do not force variants, create assignments, evaluate unused flags, grant consent, register ongoing vendor callbacks, or emit tracking events.
+- Names are shown only when the provider supplies them. Unknown states stay unknown.
+- Cookie support is intentionally narrow. This alpha accepts simple numeric VWO combination values; compound and malformed formats are reported as unsupported.
+- The maximum is 100 findings and a 128 KiB normalized report, with a fair bounded budget for each adapter. Truncation is reported.
+- Scans have a three-second wait limit. The extension cannot interrupt arbitrary synchronous code inside a page's vendor getter.
+- Save up to 20 local reports. Delete an older report before saving another. No report is removed automatically to make space.
+- Price capture and comparison, further vendor adapters, and continuous observation are later phases in `SPEC.md`.
+
+## Privacy and permissions
+
+The manifest requests only `activeTab`, `scripting`, and `storage`. It has no permanent host permissions, background browsing collection, analytics, server, remote detector code, or model calls.
+
+The collector reads only known fields and keeps raw cookie strings transient. A separate validator reconstructs the permitted report. Saved reports and JSON exports include the website origin and normalized experiment evidence. They omit full page URLs, query strings, fragments, browser tab/document IDs, raw cookie values, visitor IDs, authentication values, and arbitrary SDK objects. Report data is limited to trusted extension contexts.
+
+Website state is untrusted. “Reported” means reported by the inspected page; this extension is not an independent audit of a hostile site's internal experiments. Deleting a saved report removes the extension's retained copy. Exported JSON files are ordinary downloaded files under your control.
+
+## Develop
+
+Use Node.js 24.15 or later in the Node 24 release line. CI uses Node 24. The locked test dependencies also support Node 22.22.2 or later in the Node 22 release line and Node 26 or later.
+
+```bash
+git clone https://github.com/GaetanJuvin/detect-experiment-extensions.git
+cd detect-experiment-extensions
+npm ci
+npm run typecheck
+npm test
+npm run build
+```
+
+After rebuilding, click **Reload** for the extension in `chrome://extensions`, then reopen its popup.
+
+GitHub Actions runs type checking, automated tests, a reproducible-build check against the committed `dist/`, and the packaged browser smoke test. The latest run's result is available on the repository's **Actions** tab. The prebuilt extension includes the licenses of its bundled React dependencies in `dist/THIRD_PARTY_NOTICES.txt`.
+
+`src/collector.ts` is a self-contained function injected into the page's MAIN execution world. `src/validate.ts` validates its returned data in the extension. `src/scan.ts` fixes the target tab, checks page identity, and manages the deadline. `src/storage.ts` reconstructs saved/exported reports. `src/popup.tsx` presents findings and local report controls.
+
+## Controlled browser check
+
+```bash
+npx playwright install chromium
+npm run build
+npm run test:browser
+```
+
+The browser check uses synthetic local pages and a real toolbar action to exercise `activeTab`. It does not add host permissions to the production manifest. It requires a Chromium version supporting the CDP `Extensions.triggerAction` command. The script exits with an error if the browser cannot launch or an assertion fails; it does not silently report a skipped run as a pass.
+
+To inspect fixtures manually, serve the project directory locally, visit `tests/fixtures/mixed.html`, and click the installed extension. Fixture pages are prominently labeled synthetic and never load real vendor libraries.
+
+## Continue with Codex
+
+Open this project directory in Codex and start with `CODEX_HANDOFF.md`. The complete revised product specification is `SPEC.md`.
