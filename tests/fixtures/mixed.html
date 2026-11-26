@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Synthetic mixed-provider fixture</title>
+  <style>
+    body { max-width: 760px; margin: 64px auto; padding: 0 24px; font: 16px/1.6 system-ui, sans-serif; color: #18314d; }
+    .label { color: #125dcc; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+    code { background: #edf3fb; padding: 2px 5px; border-radius: 4px; }
+    li { margin: 8px 0; }
+  </style>
+</head>
+<body>
+  <p class="label">Synthetic test fixture</p>
+  <h1>Three providers on one page</h1>
+  <p>All provider objects and cookies below are local test data. This page does not load a vendor library or contact a vendor service. It does not demonstrate compatibility with a live vendor deployment.</p>
+  <ul>
+    <li>Optimizely: active assignment <code>101</code>, held-back assignment <code>102</code>, and historical mapping <code>103</code>.</li>
+    <li>AB Tasty: a current accepted campaign, pending and rejected website-wide records, and an existing execution record with unknown event time.</li>
+    <li>VWO/Wingify: stored assignment, explicit stored exclusion, matching aliases, and conflicting aliases.</li>
+    <li>The three providers deliberately reuse campaign ID <code>101</code>.</li>
+  </ul>
+  <p>Open Experiment Inspector to scan. Add <code>?delay=400</code> to simulate delayed runtime initialization.</p>
+  <script>
+    window.__fixture = {
+      synthetic: true,
+      label: 'mixed',
+      reads: { optimizelyState: 0, optimizelyExperiments: 0, optimizelyHistory: 0, abtastyPage: 0 },
+      sideEffects: { activation: 0, tracking: 0, callbacks: 0 },
+    };
+
+    // These unrelated values must never appear in an exported scan.
+    document.cookie = 'synthetic_session=SYNTHETIC_COOKIE_SECRET_NEVER_EXPORT; Path=/; SameSite=Lax';
+    localStorage.setItem('synthetic-unrelated-value', 'SYNTHETIC_STORAGE_SECRET_NEVER_EXPORT');
+
+    const initialize = () => {
+      const experiments = {
+        '101': {
+          id: '101', experimentName: 'Synthetic checkout test',
+          variation: { id: '201', name: 'Synthetic treatment A' },
+          isActive: true, isInExperimentHoldback: false,
+          visitorId: 'SYNTHETIC_VISITOR_SECRET_NEVER_EXPORT',
+        },
+        '102': {
+          id: '102', experimentName: 'Synthetic held-back test',
+          variation: { id: '202', name: null },
+          isActive: true, isInExperimentHoldback: true,
+        },
+      };
+      const state = {
+        getExperimentStates() {
+          window.__fixture.reads.optimizelyExperiments++;
+          return experiments;
+        },
+        getVariationMap() {
+          window.__fixture.reads.optimizelyHistory++;
+          return { '103': { id: '203', name: 'Synthetic older assignment', index: 1 } };
+        },
+      };
+      window.optimizely = {
+        get(key) {
+          window.__fixture.reads.optimizelyState++;
+          return key === 'state' ? state : undefined;
+        },
+        push() { window.__fixture.sideEffects.activation++; },
+      };
+
+      const currentCampaigns = {
+        '101': {
+          name: 'Synthetic banner test', status: 'accepted', type: 'ab',
+          variationID: 301, variationName: 'Synthetic blue banner',
+        },
+        '107': {
+          name: 'Synthetic redirect decision', status: 'accepted_by_redirection', type: 'ab',
+          variationID: 307, variationName: 'Synthetic redirect variation',
+        },
+      };
+      window.ABTasty = {
+        getTestsOnPage() {
+          window.__fixture.reads.abtastyPage++;
+          return currentCampaigns;
+        },
+        results: {
+          ...currentCampaigns,
+          '105': { name: 'Synthetic pending campaign', status: 'pending', type: 'ab' },
+          '106': { name: 'Synthetic rejected campaign', status: 'rejected', type: 'ab' },
+          '109': {
+            name: 'Synthetic prior execution', status: 'accepted', type: 'ab',
+            variationID: 309, variationName: 'Synthetic previously applied variation',
+          },
+        },
+        eventState: {
+          executedCampaign: {
+            status: 'complete',
+            detail: [{ campaignId: 109, variationId: 309, status: 'accepted', type: 'ab' }],
+          },
+        },
+        visitorId: 'SYNTHETIC_AB_VISITOR_SECRET_NEVER_EXPORT',
+        track() { window.__fixture.sideEffects.tracking++; },
+        addEventListener() { window.__fixture.sideEffects.callbacks++; },
+      };
+
+      for (const [name, value] of [
+        ['_vis_opt_exp_101_combi', '2'],
+        ['_wingify_exp_101_combi', '2'],
+        ['_wingify_exp_111_exclude', '1'],
+        ['_vis_opt_exp_112_combi', '4'],
+        ['_wingify_exp_112_combi', '3'],
+      ]) document.cookie = name + '=' + value + '; Path=/; SameSite=Lax';
+      window.__fixture.ready = true;
+    };
+
+    const delay = Math.min(2500, Math.max(0, Number(new URL(location.href).searchParams.get('delay')) || 0));
+    if (delay) setTimeout(initialize, delay);
+    else initialize();
+  </script>
+</body>
+</html>

@@ -1,0 +1,144 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { scanCurrentTab } from '../src/scan';
+import type { CollectorSnapshot } from '../src/shared/types';
+import { fixtureUrl, snapshotFixture } from './report-fixture';
+
+function scanMock(options: { restricted?: boolean; finalRoute?: string; collectorDocument?: string; injectionError?: boolean; snapshots?: CollectorSnapshot[] } = {}) {
+  let calls = 0;
+  let collectorCalls = 0;
+  const invocations: any[] = [];
+  globalThis.chrome = {
+    tabs: { query: async () => [{ id: 42, url: options.restricted ? 'chrome://settings' : fixtureUrl }] },
+    scripting: { executeScript: async (args: any) => {
+      invocations.push(args);
+      calls++;
+      if (options.injectionError) throw new Error('Cannot access https://example.test/private?token=secret');
+      const isCollector = args.func.name === 'collectPageSnapshot';
+      const result = isCollector
+        ? structuredClone(options.snapshots?.[collectorCalls++] ?? snapshotFixture())
+        : { url: calls > 2 && options.finalRoute ? options.finalRoute : fixtureUrl, timeOrigin: 1234 };
+      return [{ frameId: 0, documentId: isCollector && options.collectorDocument ? options.collectorDocument : 'document-one', result }];
+    } },
+  } as unknown as typeof chrome;
+  return invocations;
+}
+
+test('snapshot uses the selected top-level document and exports only origin', async () => {
+  const calls = scanMock();
+  const report = await scanCurrentTab();
+  assert.equal(report.status, 'complete');
+  assert.equal(report.origin, 'https://example.test');
+  assert.ok(report.findings.some(f => f.campaignId === '456'));
+  assert.ok(!JSON.stringify(report).includes('private=never-export'));
+  assert.equal(calls.length, 3);
+  for (const call of calls) { assert.deepEqual(call.target, { tabId: 42, frameIds: [0] }); assert.equal(call.world, 'MAIN'); }
+});
+
+test('a SPA route change invalidates collected assignments', async () => {
+  scanMock({ finalRoute: 'https://example.test/another-page' });
+  const report = await scanCurrentTab();
+  assert.equal(report.status, 'unavailable');
+  assert.deepEqual(report.findings, []);
+});
+
+test('a new document invalidates a result even on the same URL', async () => {
+  scanMock({ collectorDocument: 'replacement-document' });
+  const report = await scanCurrentTab();
+  assert.equal(report.status, 'unavailable');
+  assert.deepEqual(report.findings, []);
+});
+
+test('restricted browser pages are never injected', async () => {
+  const calls = scanMock({ restricted: true });
+  const report = await scanCurrentTab();
+  assert.equal(report.status, 'unavailable');
+  assert.equal(calls.length, 0);
+});
+
+test('raw injection errors are not leaked into reports', async () => {
+  scanMock({ injectionError: true });
+  const report = await scanCurrentTab();
+  assert.equal(report.status, 'unavailable');
+  assert.ok(!JSON.stringify(report).includes('token=secret'));
+});
+
+test('cancelled scans reject without presenting a completed snapshot', async () => {
+  const calls = scanMock();
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(scanCurrentTab(controller.signal), { name: 'AbortError' });
+  assert.equal(calls.length, 0);
+});
+
+function retrySequence(): CollectorSnapshot[] {
+  return [0, 1, 2].map(attempt => {
+    const snapshot = snapshotFixture();
+    const abtasty = snapshot.providers.find(p => p.provider === 'abtasty')!;
+    abtasty.detected = true;
+    abtasty.availability = 'not_ready';
+    if (attempt > 0) {
+      const optimizely = snapshot.providers.find(p => p.provider === 'optimizely')!;
+      optimizely.availability = 'error';
+      optimizely.count = 0;
+      optimizely.errors = [`Optimizely was unavailable on retry ${attempt}.`];
+      snapshot.findings = [];
+      snapshot.warnings = [`A provider read failed on retry ${attempt}.`];
+    }
+    return snapshot;
+  });
+}
+
+test('valid first-read evidence survives two consecutive provider failures', async () => {
+  const snapshots = retrySequence();
+  const originalFindings = structuredClone(snapshots[0].findings);
+  const calls = scanMock({ snapshots });
+  const report = await scanCurrentTab();
+  assert.equal(calls.filter(call => call.func.name === 'collectPageSnapshot').length, 3);
+  assert.equal(report.status, 'partial');
+  assert.deepEqual(report.findings, originalFindings, 'Retained evidence and observation timestamps must remain unchanged.');
+  const optimizely = report.providers.find(p => p.provider === 'optimizely')!;
+  assert.equal(optimizely.availability, 'partial');
+  assert.equal(optimizely.count, 1);
+  assert.ok(optimizely.errors.includes('Optimizely was unavailable on retry 1.'));
+  assert.ok(optimizely.errors.includes('Optimizely was unavailable on retry 2.'));
+  assert.equal(report.warnings.filter(text => text.includes('earlier in this scan')).length, 1);
+});
+
+test('initially partial evidence retains its limitations, warnings, and truncation through failed retries', async () => {
+  const snapshots = retrySequence();
+  const initialProvider = snapshots[0].providers.find(p => p.provider === 'optimizely')!;
+  initialProvider.availability = 'partial';
+  initialProvider.errors = ['An optional historical source could not be read.'];
+  initialProvider.limitations = ['Historical records reached the adapter budget.'];
+  snapshots[0].warnings = ['The initial read omitted additional historical records.'];
+  snapshots[0].truncated = true;
+  const originalFindings = structuredClone(snapshots[0].findings);
+  const calls = scanMock({ snapshots });
+  const report = await scanCurrentTab();
+  assert.equal(calls.filter(call => call.func.name === 'collectPageSnapshot').length, 3);
+  assert.equal(report.status, 'partial');
+  assert.deepEqual(report.findings, originalFindings);
+  assert.equal(report.coverage.truncated, true);
+  const optimizely = report.providers.find(p => p.provider === 'optimizely')!;
+  assert.equal(optimizely.availability, 'partial');
+  assert.equal(optimizely.count, 1);
+  assert.ok(optimizely.errors.includes('An optional historical source could not be read.'));
+  assert.ok(optimizely.limitations.includes('Historical records reached the adapter budget.'));
+  assert.ok(report.warnings.includes('The initial read omitted additional historical records.'));
+});
+
+test('a later successful empty read supersedes earlier retained assignments', async () => {
+  const snapshots = retrySequence();
+  const final = snapshotFixture();
+  final.findings = [];
+  final.providers.find(p => p.provider === 'optimizely')!.count = 0;
+  snapshots[2] = final;
+  const calls = scanMock({ snapshots });
+  const report = await scanCurrentTab();
+  assert.equal(calls.filter(call => call.func.name === 'collectPageSnapshot').length, 3);
+  assert.equal(report.status, 'complete');
+  assert.deepEqual(report.findings, []);
+  assert.equal(report.providers.find(p => p.provider === 'optimizely')!.availability, 'ready');
+  assert.deepEqual(report.warnings, []);
+});

@@ -1,0 +1,281 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+
+// Integration test for the packaged extension against synthetic, local fixtures.
+// This never navigates to a real vendor site or reuses a personal browser profile.
+// Run `npm run build`, `npx playwright install chromium`, then `npm run test:browser`.
+// Optional: CHROMIUM_EXECUTABLE_PATH=/absolute/path/to/full/chromium
+// Optional: BROWSER_SMOKE_HEADED=1 (requires a working display server).
+// A missing browser, blocked OS facility, or unsupported CDP command is a failure,
+// not a successful skip. No manifest permissions are added for this test.
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const extensionPath = path.join(root, 'dist');
+const fixturePath = path.join(root, 'tests', 'fixtures');
+const storageKey = 'experimentInspectorReportsV1';
+const timeout = 15_000;
+const secretMarkers = [
+  'SYNTHETIC_COOKIE_SECRET_NEVER_EXPORT',
+  'SYNTHETIC_STORAGE_SECRET_NEVER_EXPORT',
+  'SYNTHETIC_VISITOR_SECRET_NEVER_EXPORT',
+  'SYNTHETIC_AB_VISITOR_SECRET_NEVER_EXPORT',
+  'SYNTHETIC_EMPTY_SECRET_NEVER_EXPORT',
+  'SYNTHETIC_EXCEPTION_SECRET_NEVER_EXPORT',
+  'SYNTHETIC_OBJECT_SECRET_NEVER_EXPORT',
+  'SYNTHETIC_QUERY_SECRET_NEVER_EXPORT',
+  'SYNTHETIC_FRAGMENT_SECRET_NEVER_EXPORT',
+];
+
+let stage = 'preflight';
+let context;
+let server;
+let temporaryDirectory;
+const passed = [];
+
+function pass(label) {
+  passed.push(label);
+  console.log(`PASS ${label}`);
+}
+
+function assertPrivateFieldsExcluded(value, expectedOrigin) {
+  const text = JSON.stringify(value);
+  for (const marker of secretMarkers) assert(!text.includes(marker), `Export contains ${marker}`);
+  assert.equal(value.origin, expectedOrigin, 'Export must retain only the origin');
+  const forbidden = new Set(['url', 'href', 'tabId', 'documentId', 'frameId', 'visitorId', 'userId', 'rawCookie', 'cookieValue']);
+  const visit = item => {
+    if (!item || typeof item !== 'object') return;
+    for (const [key, child] of Object.entries(item)) {
+      assert(!forbidden.has(key), `Export contains forbidden field ${key}`);
+      visit(child);
+    }
+  };
+  visit(value);
+}
+
+async function main() {
+  const manifest = JSON.parse(await readFile(path.join(extensionPath, 'manifest.json'), 'utf8'));
+  assert.deepEqual([...manifest.permissions].sort(), ['activeTab', 'scripting', 'storage']);
+  assert(!manifest.host_permissions?.length, 'Production manifest must have no permanent host access');
+  assert(!manifest.optional_host_permissions?.length, 'Smoke test must not depend on optional host grants');
+  assert(!manifest.content_scripts?.length, 'Production extension must remain click-to-scan');
+  pass('production permission boundary');
+
+  const fixtures = new Map(await Promise.all(
+    ['mixed.html', 'empty.html', 'malformed.html'].map(async name => [name, await readFile(path.join(fixturePath, name))]),
+  ));
+  server = createServer((request, response) => {
+    const pathname = new URL(request.url || '/', 'http://127.0.0.1').pathname;
+    const content = fixtures.get(pathname.slice(1));
+    response.writeHead(content ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    response.end(content || 'Synthetic fixture not found');
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const port = server.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+  // Different loopback hostname gives a genuinely different origin for revocation.
+  const otherOrigin = `http://localhost:${port}`;
+  temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'experiment-inspector-smoke-'));
+
+  stage = 'launch-browser';
+  context = await chromium.launchPersistentContext(path.join(temporaryDirectory, 'profile'), {
+    channel: 'chromium',
+    ...(process.env.CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH } : {}),
+    headless: process.env.BROWSER_SMOKE_HEADED !== '1',
+    acceptDownloads: true,
+    timeout,
+    ignoreDefaultArgs: ['--disable-extensions'],
+    args: [
+      '--enable-unsafe-extension-debugging',
+      `--disable-extensions-except=${extensionPath}`,
+      `--load-extension=${extensionPath}`,
+    ],
+  });
+  context.setDefaultTimeout(timeout);
+  const unexpectedRequests = new Set();
+  context.on('request', request => {
+    const url = new URL(request.url());
+    if (['http:', 'https:'].includes(url.protocol) && ![origin, otherOrigin].includes(url.origin)) {
+      // Fresh test profile only. Keep origins, never arbitrary request payloads.
+      unexpectedRequests.add(url.origin);
+    }
+  });
+  const browser = context.browser();
+  console.log(`Chromium ${browser.version()}; synthetic fixtures only`);
+  const worker = context.serviceWorkers().find(item => item.url().startsWith('chrome-extension://'))
+    || await context.waitForEvent('serviceworker', { timeout });
+  const extensionId = new URL(worker.url()).host;
+  const cdp = await browser.newBrowserCDPSession();
+  const page = context.pages()[0] || await context.newPage();
+
+  async function permissionProbe() {
+    await page.bringToFront();
+    return worker.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (!tab || typeof tab.id !== 'number') throw new Error('No active fixture tab');
+      try {
+        const results = await chrome.scripting.executeScript({
+          target: { tabId: tab.id },
+          func: () => document.title,
+        });
+        return { granted: true, title: results[0]?.result };
+      } catch (error) {
+        return { granted: false, error: String(error).slice(0, 500) };
+      }
+    });
+  }
+
+  async function savedReports() {
+    return worker.evaluate(async key => (await chrome.storage.local.get(key))[key] || [], storageKey);
+  }
+
+  async function openAction() {
+    await page.bringToFront();
+    const { targetInfos } = await cdp.send('Target.getTargets', { filter: [{ type: 'tab', exclude: false }] });
+    const target = targetInfos.find(info => info.url === page.url())
+      || (targetInfos.length === 1 ? targetInfos[0] : null);
+    assert(target, 'Could not identify the fixture tab target');
+    const popupPromise = context.waitForEvent('page', { timeout });
+    await cdp.send('Extensions.triggerAction', { id: extensionId, targetId: target.targetId });
+    const popup = await popupPromise;
+    await popup.waitForURL(`chrome-extension://${extensionId}/**`);
+    await popup.getByTestId('export-report').waitFor({ state: 'visible' });
+    await popup.getByTestId('export-report').isEnabled().then(async enabled => {
+      if (!enabled) await popup.waitForFunction(() => {
+        const button = document.querySelector('[data-testid="export-report"]');
+        return button && !button.disabled;
+      });
+    });
+    return popup;
+  }
+
+  async function exportFrom(popup, button = popup.getByTestId('export-report')) {
+    const downloadPromise = popup.waitForEvent('download', { timeout });
+    await button.click();
+    const download = await downloadPromise;
+    const failure = await download.failure();
+    assert.equal(failure, null, `JSON download failed: ${failure}`);
+    const file = await download.path();
+    assert(file, 'JSON download path unavailable');
+    return JSON.parse(await readFile(file, 'utf8'));
+  }
+
+  stage = 'mixed-fixture-and-activeTab';
+  await page.goto(`${origin}/mixed.html?private=SYNTHETIC_QUERY_SECRET_NEVER_EXPORT#SYNTHETIC_FRAGMENT_SECRET_NEVER_EXPORT`);
+  await page.waitForFunction(() => window.__fixture?.ready === true);
+  const before = await permissionProbe();
+  assert.equal(before.granted, false, 'Injection unexpectedly succeeded before a real action');
+  assert.match(before.error, /cannot access|permission|not been invoked/i);
+  pass('activeTab denies injection before toolbar action');
+  let popup = await openAction();
+  const mixed = await exportFrom(popup);
+  assert.equal(mixed.schemaVersion, 1);
+  assert.equal(mixed.coverage.frameScope, 'top-level');
+  assert.equal(mixed.coverage.snapshot, true);
+  assertPrivateFieldsExcluded(mixed, origin);
+  assert.deepEqual([...new Set(mixed.findings.map(item => item.provider))].sort(), ['abtasty', 'optimizely', 'vwo']);
+  for (const provider of ['optimizely', 'abtasty', 'vwo']) {
+    assert(mixed.findings.some(item => item.provider === provider && item.campaignId === '101'), `Missing ${provider} campaign 101`);
+    assert(mixed.providers.some(item => item.provider === provider && item.detected), `Missing ${provider} coverage`);
+  }
+  const sharedIds = mixed.findings.filter(item => item.campaignId === '101').map(item => item.id);
+  assert.equal(new Set(sharedIds).size, sharedIds.length, 'Cross-provider IDs collided');
+  const holdback = mixed.findings.find(item => item.provider === 'optimizely' && item.campaignId === '102');
+  assert.equal(holdback?.holdback, 'yes');
+  assert.equal(holdback?.exclusion, 'unknown', 'Holdback alone must not invent a targeting exclusion');
+  assert.equal(holdback?.variantId, '202', 'Holdback must not erase assignment');
+  const stored = mixed.findings.find(item => item.provider === 'vwo' && item.campaignId === '101');
+  assert.equal(stored?.kind, 'unknown');
+  assert.equal(stored?.activity, 'unknown');
+  assert.equal(stored?.status, 'stored');
+  const excluded = mixed.findings.find(item => item.provider === 'vwo' && item.campaignId === '111');
+  assert.equal(excluded?.exclusion, 'yes');
+  assert.equal(excluded?.holdback, 'unknown', 'Exclusion must not become holdback');
+  assert(mixed.findings.some(item => item.provider === 'vwo' && item.campaignId === '112' && item.status === 'conflicting'));
+  assert(!mixed.findings.some(item => item.provider === 'abtasty' && ['105', '106'].includes(item.campaignId) && item.activity === 'active'));
+  const priorExecution = mixed.findings.filter(item => item.provider === 'abtasty' && item.campaignId === '109');
+  assert(priorExecution.some(item => item.status === 'historical' && item.application === 'yes'));
+  assert(!priorExecution.some(item => item.activity === 'active'), 'Contradictory current-page sources must not assert current activity');
+  const fixtureState = await page.evaluate(() => window.__fixture);
+  assert.deepEqual(fixtureState.sideEffects, { activation: 0, tracking: 0, callbacks: 0 });
+  pass('native popup scans mixed synthetic providers and preserves independent status');
+  pass('normalized JSON excludes fixture secrets and private page context');
+
+  stage = 'explicit-save-export-delete';
+  assert.equal((await savedReports()).length, 0, 'A scan must not save automatically');
+  await popup.getByTestId('save-report').click();
+  await popup.getByTestId('saved-tab').click();
+  await popup.getByTestId('saved-report-card').waitFor();
+  let records = await savedReports();
+  assert.equal(records.length, 1);
+  assertPrivateFieldsExcluded(records[0].report, origin);
+  assert.deepEqual(records[0].report.findings, mixed.findings);
+  await popup.getByTestId('view-saved-report').click();
+  const savedExport = await exportFrom(popup);
+  assert.deepEqual(savedExport, records[0].report);
+  await popup.getByTestId('saved-tab').click();
+  await popup.getByTestId('delete-saved-report').click();
+  await popup.getByTestId('saved-report-card').waitFor({ state: 'detached' });
+  records = await savedReports();
+  assert.equal(records.length, 0, 'Deleted report remains in local storage');
+  pass('explicit save, saved JSON roundtrip, and deletion');
+  await popup.close();
+  assert.equal((await permissionProbe()).granted, true, 'Action did not grant access to the fixture tab');
+
+  stage = 'cross-origin-revocation-and-empty';
+  await context.clearCookies();
+  await page.goto(`${otherOrigin}/empty.html`);
+  const revoked = await permissionProbe();
+  assert.equal(revoked.granted, false, 'Cross-origin navigation did not revoke activeTab');
+  assert.match(revoked.error, /cannot access|permission|not been invoked/i);
+  pass('activeTab revoked after cross-origin navigation');
+  popup = await openAction();
+  const empty = await exportFrom(popup);
+  assert.equal(empty.status, 'complete');
+  assert.equal(empty.findings.length, 0);
+  assert(empty.providers.every(provider => provider.detected === false));
+  await popup.getByRole('heading', { name: 'No supported experiment evidence found', exact: true }).waitFor();
+  assertPrivateFieldsExcluded(empty, otherOrigin);
+  pass('empty fixture reports limited coverage without inventing experiments');
+  await popup.close();
+
+  stage = 'malformed-fixture';
+  await context.clearCookies();
+  await page.goto(`${origin}/malformed.html`);
+  popup = await openAction();
+  const malformed = await exportFrom(popup);
+  assert.equal(malformed.status, 'partial');
+  assert(malformed.providers.some(provider => provider.provider === 'optimizely' && ['partial', 'error'].includes(provider.availability)));
+  assert(malformed.findings.some(item => item.provider === 'vwo' && item.campaignId === '114' && item.variantId === '2'));
+  assert.equal(await popup.locator('img[onerror]').count(), 0, 'Untrusted campaign text rendered as executable markup');
+  assert.equal(await page.evaluate(() => window.__fixture.unexpectedExecution), false);
+  assertPrivateFieldsExcluded(malformed, origin);
+  pass('malformed vendor isolation, safe rendering, and sanitized export');
+  assert.equal(unexpectedRequests.size, 0, `Unexpected network origins: ${[...unexpectedRequests].join(', ')}`);
+  assert.equal((await savedReports()).length, 0, 'Later scans must not recreate deleted reports');
+  pass('no external page requests or implicit report retention');
+  console.log(`Browser smoke passed ${passed.length} checks. All pages were synthetic fixtures; live vendor validation remains separate.`);
+}
+
+try {
+  await main();
+} catch (error) {
+  console.error(`Browser smoke FAILED at ${stage}; ${passed.length} checks completed.`);
+  const message = String(error?.message || error);
+  const relevant = message.split('\n').filter(line => /FATAL|socket\(\)|Operation not permitted|Executable doesn't exist|browserType\.|Cannot find|Protocol error|AssertionError/.test(line));
+  console.error(relevant.slice(0, 5).join('\n') || message.slice(0, 1600));
+  if (process.env.BROWSER_SMOKE_VERBOSE === '1') console.error(error);
+  console.error('This is not a successful skip. Run in a normal local environment with full Playwright Chromium. No production permissions were changed.');
+  process.exitCode = 1;
+} finally {
+  if (context) await context.close().catch(() => {});
+  if (server) await new Promise(resolve => server.close(resolve));
+  if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true });
+}

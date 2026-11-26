@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Synthetic malformed-provider fixture</title>
+  <style>body { max-width: 720px; margin: 64px auto; padding: 0 24px; font: 16px/1.6 system-ui, sans-serif; color: #18314d; }</style>
+</head>
+<body>
+  <p><strong>Synthetic test fixture</strong></p>
+  <h1>Partial evidence and untrusted values</h1>
+  <p>These local objects deliberately include a throwing Optimizely getter, malformed AB Tasty records, text that resembles HTML, and an invalid VWO cookie beside a valid one. There are no live vendor calls. Valid independent evidence should survive, and untrusted text must not execute.</p>
+  <script>
+    window.__fixture = { synthetic: true, label: 'malformed', ready: true, unexpectedExecution: false };
+    window.optimizely = {
+      get(key) {
+        if (key !== 'state') return undefined;
+        return {
+          getExperimentStates() { throw new Error('SYNTHETIC_EXCEPTION_SECRET_NEVER_EXPORT'); },
+          getVariationMap() { return {}; },
+        };
+      },
+    };
+    window.ABTasty = {
+      getTestsOnPage() {
+        return {
+          '110': {
+            name: '<img src=x onerror="window.__fixture.unexpectedExecution=true">',
+            status: 'accepted', type: 'ab', variationID: 310,
+            variationName: 'Synthetic safe text',
+          },
+          '113': null,
+          '114': ['malformed', 'campaign'],
+          '115': {
+            name: { invalid: 'object-name' }, status: 'accepted', type: 'ab',
+            variationID: { privateValue: 'SYNTHETIC_OBJECT_SECRET_NEVER_EXPORT' },
+          },
+        };
+      },
+      results: null,
+      eventState: { executedCampaign: { status: 'pending', detail: 'invalid-event-detail' } },
+    };
+    document.cookie = '_vis_opt_exp_113_combi=not-a-variation; Path=/; SameSite=Lax';
+    document.cookie = '_vis_opt_exp_114_combi=2; Path=/; SameSite=Lax';
+    document.cookie = 'synthetic_session=SYNTHETIC_COOKIE_SECRET_NEVER_EXPORT; Path=/; SameSite=Lax';
+  </script>
+</body>
+</html>

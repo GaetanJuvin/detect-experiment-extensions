@@ -1,0 +1,11 @@
+node_modules/
+tests/.generated/
+coverage/
+playwright-report/
+test-results/
+*.log
+.DS_Store
+BUILD_REQUEST.md
+codex-build-summary.txt
+
+# dist/ is intentionally committed so the extension can be loaded without npm.
