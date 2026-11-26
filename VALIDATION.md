@@ -2,7 +2,7 @@
 
 Version **0.2.0 alpha**, checked November 26, 2026.
 
-This is an implemented prototype with passing automated synthetic checks. The full release gates in `SPEC.md` also require a real Chrome run, visual review, and controlled live-provider validation. Those gates are not implied by the unit-test results below.
+This is an implemented prototype with passing automated synthetic checks and a successful packaged Chrome run in GitHub Actions. Manual visual review, controlled live-provider validation, and live performance measurements remain release gates in `SPEC.md`.
 
 ## Completed in the implementation workspace
 
@@ -43,14 +43,29 @@ The script exited with status 1 after its manifest preflight. This is a blocked 
 
 `.github/workflows/ci.yml` configures two jobs: source/tests/build verification, followed by the packaged browser smoke test on a standard Ubuntu runner. The first job also rebuilds `dist/` and fails if the committed package differs from its source.
 
-Check the repository's **Actions** tab for the result associated with a particular commit. The local results above do not claim a remote CI outcome.
+**Observed result: both jobs passed** in [workflow run 45907653020](https://github.com/GaetanJuvin/detect-experiment-extensions/actions/runs/45907653020), for implementation commit [`222e9f2`](https://github.com/GaetanJuvin/detect-experiment-extensions/commit/222e9f2fe6d378f0c58cd324962d994161af3bee).
+
+The source job passed type checking, all 37 tests, the build, and the check that committed `dist/` matches the rebuilt package. Chrome for Testing **159.0.8154.6** passed all **9 browser smoke checks**:
+
+- Exact production permission boundary.
+- Injection denied before the real toolbar action.
+- Native popup scan of multiple synthetic providers with independent statuses.
+- JSON export excludes secret sentinels and private page context.
+- Explicit save, saved JSON roundtrip, and deletion.
+- Temporary access revoked after cross-origin navigation.
+- Empty fixture reports limited coverage without invented findings.
+- Malformed vendor isolation, safe rendering, and sanitized export.
+- No external fixture requests or implicit report retention.
+
+The initial CI attempt passed source verification but timed out attaching the native popup. Chrome exposes that popup as a CDP `other` target. The test driver now enables Playwright's `PW_CHROMIUM_ATTACH_TO_OTHER` option before launch; the subsequent run passed without changing application code or production permissions. The test continues to use the real `Extensions.triggerAction` command and confirms its temporary access grant.
+
+The local browser-startup failure above remains a limitation of the implementation workspace. It did not occur on the GitHub runner. Check **Actions** for later commits; these results refer to the linked run, not an unobserved future run.
 
 ## Remaining release gates
 
-1. Complete the packaged browser smoke test in an environment that supports Chromium. It exercises a real extension action, access denied before invocation, temporary access granted after invocation, cross-origin revocation, mixed/empty/malformed pages, native JSON downloads, explicit storage, deletion, and absence of external fixture requests.
-2. Review the installed popup in desktop Chrome at normal and compact widths, including keyboard navigation, evidence expansion, refresh, empty/error/partial states, and saved-report controls. Visual layout has not been verified by a real-browser screenshot in this workspace.
-3. Validate each declared mode on a controlled live deployment: Optimizely Web assignments and holdback; AB Tasty accepted, pending, rejected, and current-page campaign behavior; VWO/Wingify supported persisted assignment and exclusion formats. Record runtime shapes, configuration, and repeated-read side effects. Synthetic fixture success does not establish live-vendor compatibility.
-4. Measure actual scan latency and large-data responsiveness in Chrome. The three-second coordinator limit and payload bounds are implemented; the specification's median latency target has not been benchmarked on live sites.
+1. Review the installed popup in desktop Chrome at normal and compact widths, including keyboard navigation, evidence expansion, refresh, empty/error/partial states, and saved-report controls. Automated browser interaction passed, but a visual layout review has not been completed.
+2. Validate each declared mode on a controlled live deployment: Optimizely Web assignments and holdback; AB Tasty accepted, pending, rejected, and current-page campaign behavior; VWO/Wingify supported persisted assignment and exclusion formats. Record runtime shapes, configuration, and repeated-read side effects. Synthetic fixture success does not establish live-vendor compatibility.
+3. Measure actual scan latency and large-data responsiveness in Chrome. The three-second coordinator limit and payload bounds are implemented; the specification's median latency target has not been benchmarked on live sites.
 
 ## Alpha boundaries
 

@@ -8,7 +8,7 @@ Read `README.md`, `SPEC.md`, and `VALIDATION.md`. Install locked dependencies wi
 
 ## Next validation work
 
-1. Run `npm run test:browser` in a normal environment that permits Chromium's local IPC sockets. It tests the actual extension action and temporary tab permission on synthetic local pages.
+1. Keep `npm run test:browser` passing when modifying the implementation. It passed all nine checks in GitHub Actions on Chrome 159.0.8154.6; see the run linked in `VALIDATION.md`. Local execution requires an environment that permits Chromium's local IPC sockets.
 2. Load the prebuilt `dist/` folder in desktop Chrome and review the popup at normal and compact widths, keyboard navigation, evidence expansion, empty/partial states, refresh, save, export, and deletion.
 3. Validate read-only behavior against controlled live Optimizely Web, AB Tasty, and VWO/Wingify deployments. Record vendor/runtime configurations and exact evidence semantics. Do not use production customer data as fixture content.
 4. Add additional platform adapters only when the evidence contract and passive read path are verified. SDK presence or a flag value does not establish experiment participation.
@@ -28,4 +28,4 @@ Read `README.md`, `SPEC.md`, and `VALIDATION.md`. Install locked dependencies wi
 
 The separate Codex CLI handoff was attempted, but its in-process app server could not initialize because of a read-only filesystem error. The implementation was completed by the coding agents in the shared workspace. No successful separate Codex task was created. Continue development from the `GaetanJuvin/detect-experiment-extensions` repository.
 
-Browser launch in that executor was blocked before the extension loaded because Unix-domain stream sockets were unavailable. `VALIDATION.md` distinguishes completed automated tests from browser and live-provider checks that still need to run.
+Browser launch in that executor was blocked before the extension loaded because Unix-domain stream sockets were unavailable. The real packaged browser smoke test subsequently passed in GitHub Actions. `VALIDATION.md` records those results and the remaining visual, live-provider, and performance checks.
