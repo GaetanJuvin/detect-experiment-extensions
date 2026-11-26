@@ -4,7 +4,13 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright';
+
+// Chromium reports native extension popups as CDP "other" targets. Playwright
+// otherwise detaches those targets instead of exposing a BrowserContext page.
+// This changes only the test driver's attachment policy, not browser permissions.
+// Upstream: packages/playwright-core/src/server/chromium/crBrowser.ts
+process.env.PW_CHROMIUM_ATTACH_TO_OTHER = '1';
+const { chromium } = await import('playwright');
 
 // Integration test for the packaged extension against synthetic, local fixtures.
 // This never navigates to a real vendor site or reuses a personal browser profile.
@@ -89,6 +95,7 @@ async function main() {
     channel: 'chromium',
     ...(process.env.CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH } : {}),
     headless: process.env.BROWSER_SMOKE_HEADED !== '1',
+    viewport: null, // Preserve the native popup's own size.
     acceptDownloads: true,
     timeout,
     ignoreDefaultArgs: ['--disable-extensions'],
@@ -115,8 +122,28 @@ async function main() {
   const cdp = await browser.newBrowserCDPSession();
   const page = context.pages()[0] || await context.newPage();
 
-  async function permissionProbe() {
-    await page.bringToFront();
+  function targetSummary(info) {
+    let url = '';
+    try {
+      const parsed = new URL(info.url);
+      url = parsed.protocol === 'chrome-extension:'
+        ? `chrome-extension://${parsed.host}${parsed.pathname}`
+        : `${parsed.origin}${parsed.pathname}`;
+    } catch { url = String(info.url || '').slice(0, 120); }
+    return { type: info.type, subtype: info.subtype, url };
+  }
+  const targetEvents = [];
+  const recordTarget = (event, info) => {
+    if (targetEvents.length === 12) targetEvents.shift();
+    targetEvents.push({ event, ...targetSummary(info) });
+  };
+  cdp.on('Target.targetCreated', ({ targetInfo }) => recordTarget('created', targetInfo));
+  cdp.on('Target.targetInfoChanged', ({ targetInfo }) => recordTarget('changed', targetInfo));
+  await cdp.send('Target.setDiscoverTargets', { discover: true, filter: [{}] });
+
+  async function permissionProbe(focusFixture = true) {
+    // Focusing the fixture while a native popup is open would dismiss the popup.
+    if (focusFixture) await page.bringToFront();
     return worker.evaluate(async () => {
       const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       if (!tab || typeof tab.id !== 'number') throw new Error('No active fixture tab');
@@ -142,18 +169,51 @@ async function main() {
     const target = targetInfos.find(info => info.url === page.url())
       || (targetInfos.length === 1 ? targetInfos[0] : null);
     assert(target, 'Could not identify the fixture tab target');
-    const popupPromise = context.waitForEvent('page', { timeout });
-    await cdp.send('Extensions.triggerAction', { id: extensionId, targetId: target.targetId });
-    const popup = await popupPromise;
-    await popup.waitForURL(`chrome-extension://${extensionId}/**`);
-    await popup.getByTestId('export-report').waitFor({ state: 'visible' });
-    await popup.getByTestId('export-report').isEnabled().then(async enabled => {
-      if (!enabled) await popup.waitForFunction(() => {
-        const button = document.querySelector('[data-testid="export-report"]');
-        return button && !button.disabled;
+    // Attach the rejection handler immediately, including when triggering fails.
+    const popupPromise = context.waitForEvent('page', {
+      predicate: candidate => candidate.url().startsWith(`chrome-extension://${extensionId}/`),
+      timeout,
+    }).then(popup => ({ popup }), error => ({ error }));
+    try {
+      await cdp.send('Extensions.triggerAction', { id: extensionId, targetId: target.targetId });
+      const permission = await permissionProbe(false);
+      assert.equal(permission.granted, true, 'The native action did not grant activeTab access');
+      const result = await popupPromise;
+      if (result.error) throw result.error;
+      const popup = result.popup;
+      await popup.waitForURL(`chrome-extension://${extensionId}/**`);
+      await popup.getByTestId('export-report').waitFor({ state: 'visible' });
+      await popup.getByTestId('export-report').isEnabled().then(async enabled => {
+        if (!enabled) await popup.waitForFunction(() => {
+          const button = document.querySelector('[data-testid="export-report"]');
+          return button && !button.disabled;
+        });
       });
-    });
-    return popup;
+      return popup;
+    } catch (error) {
+      // Diagnostics are bounded and contain only this disposable test profile.
+      // Do not reopen the popup as a tab or grant broader permissions to pass.
+      let diagnosticTimer;
+      try {
+        const diagnostics = await Promise.race([
+          Promise.all([
+            cdp.send('Target.getTargets', { filter: [{}] }),
+            permissionProbe(false),
+          ]),
+          new Promise((_, reject) => {
+            diagnosticTimer = setTimeout(() => reject(new Error('diagnostic timeout')), 2000);
+          }),
+        ]);
+        console.error('Native popup diagnostics:', JSON.stringify({
+          activeTabGranted: diagnostics[1].granted,
+          targets: diagnostics[0].targetInfos.slice(0, 8).map(targetSummary),
+          recentTargets: targetEvents,
+        }));
+      } catch (diagnosticError) {
+        console.error('Native popup diagnostics unavailable:', String(diagnosticError.message).slice(0, 160));
+      } finally { clearTimeout(diagnosticTimer); }
+      throw error;
+    }
   }
 
   async function exportFrom(popup, button = popup.getByTestId('export-report')) {
