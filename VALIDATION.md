@@ -9,7 +9,9 @@ Checked November 27, 2026. The user reported that a badge appearing only after o
 | Type checking | Passed | Source and tests |
 | Automated tests | **78 passed, 0 failed, 0 skipped** | 10 automatic scheduler, 12 badge worker, 18 collector, 15 validator, 15 coordinator, 6 storage, and 2 popup tests |
 | Packaged build | Passed | Source rebuilt into committed `dist/`; exact HTTP(S) permission boundary checked |
-| Updated browser smoke suite | Awaiting GitHub Actions | 22 checks, including before-click and delayed-runtime regressions |
+| Updated browser smoke suite | **22 passed** | Real Chrome 159.0.8154.6, including before-click and delayed-runtime regressions |
+
+Both CI jobs passed in [workflow run 45995840626](https://github.com/GaetanJuvin/detect-experiment-extensions/actions/runs/45995840626) for implementation commit [`c8c3c51`](https://github.com/GaetanJuvin/detect-experiment-extensions/commit/c8c3c511239b846f009c99e7f5347b55977818ad). The source job confirmed all 78 tests and that committed `dist/` matches a fresh build. The browser log explicitly confirms the badge appeared before any toolbar action, including on the delayed-runtime and LegalZoom-shaped fixtures.
 
 The manifest now includes exactly `http://*/*` and `https://*/*` host access alongside `activeTab`, `scripting`, and `storage`. This is the intended capability change needed for the requested automatic badge. It adds no cookies, history, tabs, webRequest, webNavigation, or debugger API permissions. Chrome's site-access restrictions still apply.
 
