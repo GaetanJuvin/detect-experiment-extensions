@@ -9,7 +9,9 @@ Checked November 26, 2026. This update addresses the reported LegalZoom coverage
 | Type checking | Passed | Source and tests |
 | Automated tests | **50 passed, 0 failed, 0 skipped** | 18 collector, 15 validator, 9 coordinator, 6 storage, and 2 popup integration tests |
 | Packaged build | Passed | Source rebuilt into committed `dist/`; permissions unchanged |
-| Updated browser smoke suite | Awaiting this revision's CI run | Eleven checks, including two LegalZoom-format regressions |
+| Updated browser smoke suite | **11 passed** | Real Chrome 159.0.8154.6, including two LegalZoom-format regressions |
+
+Both CI jobs passed in [workflow run 45914594534](https://github.com/GaetanJuvin/detect-experiment-extensions/actions/runs/45914594534) for implementation commit [`dae14c4`](https://github.com/GaetanJuvin/detect-experiment-extensions/commit/dae14c46f299afe4ff562d5595df78e319a1d3ce). The source job also confirmed that committed `dist/` matches a fresh build.
 
 The regression uses synthetic campaign names at a LegalZoom-shaped origin. It verifies **four stored records, zero participating experiments, and one source**, with decoded `Control` and `Variation 1` labels and no invented numeric IDs. It covers domain boundaries and lookalikes, unknown and malformed values, duplicate conflicts, private-data exclusion, fair payload budgets, and compatibility with previously saved three-provider reports. Saved reports retain their original extension version and coverage.
 
