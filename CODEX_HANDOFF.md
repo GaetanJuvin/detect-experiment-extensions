@@ -1,6 +1,6 @@
 # Continue Experiment Inspector
 
-The user requested a multi-provider Chrome extension based on `SPEC.md`, with experiment detection first and price comparison later. Version 0.2.1 added LegalZoom site-cookie evidence; version 0.2.2 adds a red per-tab toolbar count for the latest completed scan.
+The user requested a multi-provider Chrome extension based on `SPEC.md`, with experiment detection first and price comparison later. Version 0.2.1 added LegalZoom site-cookie evidence; version 0.2.2 added a red toolbar count. The user then clarified that a badge appearing only after a click defeats its purpose. Version 0.2.3 therefore checks pages automatically and adds the HTTP(S) site access necessary for the badge to appear before opening the popup.
 
 ## First steps
 
@@ -15,7 +15,7 @@ Read `README.md`, `SPEC.md`, and `VALIDATION.md`. Install locked dependencies wi
 
 ## Required invariants
 
-- Keep the manifest limited to `activeTab`, `scripting`, and `storage` unless the user explicitly approves a new capability needing broader access.
+- The authorized automatic badge uses `activeTab`, `scripting`, and `storage`, plus exactly `http://*/*` and `https://*/*` host access. Do not add unrelated permissions. Respect Chrome's site-access restrictions and unavailable browser pages.
 - Keep `collectPageSnapshot` self-contained after bundling; Chrome serializes it for execution in another JavaScript world.
 - Preserve independent assignment, activity, holdback, exclusion, application, and exposure fields. Preserve unknowns and conflicting records.
 - VWO cookie records remain stored evidence. AB Tasty results and historical execution records do not automatically establish current-page membership.
@@ -24,7 +24,8 @@ Read `README.md`, `SPEC.md`, and `VALIDATION.md`. Install locked dependencies wi
 - Save and export only the explicit report schema. Keep page URLs and browser document identifiers transient.
 - Keep synthetic fixtures separate from production behavior. Never substitute sample data for a failed scan.
 - Keep source and prebuilt output in sync with `npm run build`.
-- The toolbar badge counts evidence records, including stored/historical evidence, not confirmed active participation. Keep it scoped to the scan's original tab, reject late/superseded scan tokens, and clear it on navigation. Saved-report views must not replace it. Badge messages contain only tab IDs, transient tokens, and counts; they do not add automatic scanning or persistent report storage.
+- The toolbar badge counts evidence records, including stored/historical evidence, not confirmed active participation. Keep it scoped to the scan's original tab, reject late/superseded scan tokens, and clear stale counts on navigation before checking the new page. Saved-report views must not replace it. Popup badge messages contain only tab IDs, transient tokens, and counts.
+- Automatic checks must reuse the trusted collector and validator, have bounded retries, cancel superseded work, and discard their reports after updating the badge. Do not persist browsing history or automatically save reports. Manual scans supersede an automatic burst, while subsequent navigation or tab activation can refresh detection.
 
 ## Current environment history
 

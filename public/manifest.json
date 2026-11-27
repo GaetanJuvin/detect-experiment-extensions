@@ -1,14 +1,18 @@
 {
   "manifest_version": 3,
   "name": "Experiment Inspector",
-  "version": "0.2.2",
-  "version_name": "0.2.2 alpha",
-  "description": "Inspect experiment evidence from Optimizely, AB Tasty, VWO, and LegalZoom site cookies. Click to scan. Reports stay local.",
+  "version": "0.2.3",
+  "version_name": "0.2.3 alpha",
+  "description": "Automatically detect experiment evidence as you browse. A red badge shows findings; open it for details. Reports stay local.",
   "minimum_chrome_version": "120",
   "permissions": [
     "activeTab",
     "scripting",
     "storage"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
   ],
   "action": {
     "default_title": "Inspect experiments on this page",

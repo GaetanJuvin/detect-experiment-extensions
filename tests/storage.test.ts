@@ -57,9 +57,13 @@ test('opening saved reports after an upgrade preserves their original version an
   assert.equal(reopened.extensionVersion, '0.2.0');
   assert.equal(reopened.providers.length, 3);
   assert.deepEqual(reopened.findings, legacy.findings);
-  const current = { ...legacy, id: 'current-scan', extensionVersion: '0.2.1' };
-  const saved = await saveReport(current);
-  assert.equal(saved.find(record => record.report.id === 'current-scan')!.report.extensionVersion, '0.2.1');
+  for (const version of ['0.2.1', '0.2.2', '0.2.3']) {
+    await saveReport({ ...legacy, id: `scan-${version.replaceAll('.', '-')}`, extensionVersion: version });
+  }
+  const saved = await loadSavedReports();
+  for (const version of ['0.2.1', '0.2.2', '0.2.3']) {
+    assert.equal(saved.find(record => record.report.id === `scan-${version.replaceAll('.', '-')}`)!.report.extensionVersion, version);
+  }
   assert.equal(saved.find(record => record.report.id === legacy.id)!.report.extensionVersion, '0.2.0');
   assert.throws(() => normalizeReportForExport({ ...legacy, extensionVersion: '99.0.0' }), /Unsupported report version/);
 });

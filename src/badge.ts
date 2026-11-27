@@ -13,11 +13,13 @@ function briefly(promise: Promise<void>, waitMs: number): Promise<void> {
 }
 
 /** Badge messages contain only a transient tab ID, scan token, and evidence count. */
-export function beginBadgeScan(tabId: number, signal?: AbortSignal): BadgeScan {
+export function createBadgeScan(
+  begin: () => Promise<unknown>,
+  publish: (token: string, count: number | null) => Promise<unknown>,
+  signal?: AbortSignal,
+): BadgeScan {
   if (signal?.aborted) return { finish: async () => {} };
-  const response = Promise.resolve().then(() => chrome.runtime.sendMessage({
-    channel: BADGE_CHANNEL, operation: 'begin', tabId,
-  })).catch(() => null);
+  const response = begin().catch(() => null);
   let completion: Promise<void> | undefined;
   const onAbort = () => { void finish(null, 0); };
 
@@ -28,11 +30,9 @@ export function beginBadgeScan(tabId: number, signal?: AbortSignal): BadgeScan {
       signal?.removeEventListener('abort', onAbort);
       const finalCount = signal?.aborted ? null : count;
       completion = response.then(async value => {
-        if (!value || typeof value !== 'object' || typeof value.token !== 'string'
+        if (!value || typeof value !== 'object' || !('token' in value) || typeof value.token !== 'string'
           || value.token.length < 1 || value.token.length > 128) return;
-        await chrome.runtime.sendMessage({
-          channel: BADGE_CHANNEL, operation: 'finish', tabId, token: value.token, count: finalCount,
-        });
+        await publish(value.token, finalCount);
       }).catch(() => {});
     }
     // A cosmetic badge API failure or delay must not prevent a readable report.
@@ -41,4 +41,13 @@ export function beginBadgeScan(tabId: number, signal?: AbortSignal): BadgeScan {
 
   signal?.addEventListener('abort', onAbort, { once: true });
   return { finish };
+}
+
+/** The popup sends no report data or page URLs to the badge worker. */
+export function beginBadgeScan(tabId: number, signal?: AbortSignal): BadgeScan {
+  return createBadgeScan(
+    async () => chrome.runtime.sendMessage({ channel: BADGE_CHANNEL, operation: 'begin', tabId }),
+    async (token, count) => chrome.runtime.sendMessage({ channel: BADGE_CHANNEL, operation: 'finish', tabId, token, count }),
+    signal,
+  );
 }

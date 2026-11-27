@@ -71,6 +71,7 @@ function fixture() {
     read: (tabId: number) => ({ text: '', title: defaultTitle, ...values.get('global'), ...values.get(tabId) }),
     setWriteHook(hook: typeof writeHook) { writeHook = hook; },
     setQueryHook(hook: typeof queryHook) { queryHook = hook; },
+    automatic: (tabId: number, signal?: AbortSignal) => dispose.beginAutomatic(tabId, signal),
     queryCount: () => queryCount,
     restart() { dispose(); dispose = installBadgeWorker(api); },
     dispose: () => dispose(),
@@ -268,6 +269,41 @@ test('a rejected Chrome write does not poison the next scan queue', async () => 
     assert.deepEqual(await f.finish(1, first, 4), { ok: false });
     const second = await f.begin(1);
     assert.deepEqual(await f.finish(1, second, 2), { ok: true });
+    assert.equal(f.read(1).text, '2');
+  } finally { f.dispose(); }
+});
+
+test('automatic same-document rechecks keep the visible badge until their replacement is ready', async () => {
+  const f = fixture();
+  try {
+    const token = await f.begin(1);
+    await f.finish(1, token, 4);
+    const automatic = f.automatic(1);
+    await flush();
+    assert.equal(f.read(1).text, '4');
+    await automatic.finish(2);
+    assert.equal(f.read(1).text, '2');
+    assert.deepEqual(await f.finish(1, token, 9), { ok: false });
+  } finally { f.dispose(); }
+});
+
+test('automatic scans clear an old navigation badge even when a previous Chrome write is delayed', async () => {
+  const f = fixture();
+  try {
+    const token = await f.begin(1);
+    const started = deferred<void>(), release = deferred<void>();
+    f.setWriteHook(async (method, value) => {
+      if (method === 'setBadgeText' && value.text === '8') { started.resolve(); await release.promise; }
+    });
+    const oldFinish = f.finish(1, token, 8);
+    await started.promise;
+    f.onUpdated.emit(1, { status: 'loading' });
+    const automatic = f.automatic(1);
+    release.resolve();
+    assert.deepEqual(await oldFinish, { ok: false });
+    await flush();
+    assert.equal(f.read(1).text, '', 'The new automatic generation cannot preserve a previous document count.');
+    await automatic.finish(2);
     assert.equal(f.read(1).text, '2');
   } finally { f.dispose(); }
 });

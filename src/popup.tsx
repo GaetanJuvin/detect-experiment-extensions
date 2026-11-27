@@ -278,19 +278,19 @@ export function App() {
 
   return <div className="app-shell">
     <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{!scanning && view === 'scan' && report ? `Scan ${report.status}. ${report.findings.filter(isParticipating).length} participating experiments reported. ${report.findings.filter(isHistorical).length} stored or historical records.` : ''}</div>
-    <header className="app-header"><span className="brand-symbol"><Icon name="inspect" /></span><div className="brand-text"><h1>Experiment Inspector</h1><p>See the evidence behind the page</p></div><span className="alpha-badge">ALPHA 0.2.2</span></header>
+    <header className="app-header"><span className="brand-symbol"><Icon name="inspect" /></span><div className="brand-text"><h1>Experiment Inspector</h1><p>See the evidence behind the page</p></div><span className="alpha-badge">ALPHA 0.2.3</span></header>
     <nav className="view-nav" aria-label="Report views"><div className="view-switch"><button className={`view-button ${view === 'scan' ? 'selected' : ''}`} aria-pressed={view === 'scan'} onClick={() => switchView('scan')}><Icon name="inspect" />Current scan</button><button data-testid="saved-tab" className={`view-button ${view === 'saved' ? 'selected' : ''}`} aria-pressed={view === 'saved'} onClick={() => switchView('saved')}><Icon name="folder" />Saved<span className="nav-count">{savedReports.length}</span></button></div><button className="icon-button refresh-button" onClick={() => void runScan()} disabled={scanning} aria-label="Refresh page inspection" title="Read a new snapshot of the active page"><Icon name="refresh" className={scanning ? 'spinning' : ''} /></button></nav>
     <main className="main-content">
       {notice && <div className={`notice notice-${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'}><Icon name={notice.kind === 'error' ? 'alert' : 'check'} /><p>{notice.text}</p><button className="notice-dismiss" aria-label="Dismiss message" onClick={() => setNotice(null)}>×</button></div>}
       {view === 'scan' && scanError && <div className="scan-error" role="alert"><Icon name="alert" /><div><strong>{report ? 'Refresh did not complete' : 'Inspection unavailable'}</strong><p>{scanError}</p>{report && <p>The earlier snapshot remains below.</p>}</div></div>}
       {view === 'scan' && scanning && !report && <LoadingState />}
       {view === 'scan' && report && <ReportView report={report} saved={null} refreshing={scanning} />}
-      {view === 'scan' && !scanning && !report && <div className="retry-panel"><button className="primary-button" onClick={() => void runScan()}><Icon name="refresh" />Try again</button><p>Open a website, then click the extension to grant access.</p></div>}
+      {view === 'scan' && !scanning && !report && <div className="retry-panel"><button className="primary-button" onClick={() => void runScan()}><Icon name="refresh" />Try again</button><p>Allow this extension on the website, then refresh the inspection.</p></div>}
       {view === 'saved' && !selectedSaved && <SavedList reports={savedReports} busy={busy} onOpen={setSelectedSavedId} onDelete={(id) => void handleDelete(id)} />}
       {view === 'saved' && selectedSaved && <><button className="back-button" onClick={() => setSelectedSavedId(null)}><Icon name="arrow" />All saved snapshots</button><ReportView report={selectedSaved.report} saved={selectedSaved} refreshing={false} /></>}
     </main>
     {displayedReport && <div className="report-actions">{view === 'scan' ? <button data-testid="save-report" className={`primary-button ${alreadySaved ? 'saved-button' : ''}`} disabled={busy || scanning || alreadySaved || displayedReport.status === 'unavailable'} onClick={() => void handleSave()}><Icon name={alreadySaved ? 'check' : 'save'} />{alreadySaved ? 'Saved on this device' : busy ? 'Saving…' : 'Save snapshot'}</button> : <button data-testid="delete-saved-report" className="secondary-button" disabled={busy} onClick={() => void handleDelete(displayedReport.id)}><Icon name="trash" />Delete snapshot</button>}<button data-testid="export-report" className="secondary-button" disabled={(scanning && view === 'scan') || displayedReport.status === 'unavailable'} onClick={handleExport}><Icon name="download" />Export JSON</button></div>}
-    <footer className="app-footer"><Icon name="shield" /><span>On demand. On this device. No uploads.</span></footer>
+    <footer className="app-footer"><Icon name="shield" /><span>Automatic checks. On this device. No uploads.</span></footer>
   </div>;
 }
 

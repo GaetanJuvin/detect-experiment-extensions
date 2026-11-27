@@ -1,3 +1,5 @@
+import { createBadgeScan, type BadgeScan } from './badge';
+
 const CHANNEL = 'experiment-inspector:badge';
 const DEFAULT_TITLE = 'Inspect experiments on this page';
 const RED = '#D93025';
@@ -6,7 +8,14 @@ const WHITE = '#FFFFFF';
 type BadgeMessage =
   | { channel: typeof CHANNEL; operation: 'begin'; tabId: number }
   | { channel: typeof CHANNEL; operation: 'finish'; tabId: number; token: string; count: number | null };
-type ScanState = { token: string; finishing: boolean };
+type ScanState = { token: string; finishing: boolean; automatic: boolean };
+type ManualListener = (tabId: number, phase: 'begin' | 'finish', token: string) => void;
+
+export interface BadgeWorker {
+  (): void;
+  beginAutomatic(tabId: number, signal?: AbortSignal): BadgeScan;
+  onManualScan(listener: ManualListener): () => void;
+}
 
 function plainMessage(value: unknown): Record<string, unknown> | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
@@ -36,9 +45,11 @@ function parseMessage(value: Record<string, unknown>): BadgeMessage | null {
 }
 
 /** Install tab-scoped badge messaging. No reports, URLs, or counts are persisted. */
-export function installBadgeWorker(api: typeof chrome = chrome): () => void {
+export function installBadgeWorker(api: typeof chrome = chrome): BadgeWorker {
   const scans = new Map<number, ScanState>();
   const queues = new Map<number, Promise<void>>();
+  const dirtyTabs = new Set<number>();
+  const manualListeners = new Set<ManualListener>();
   let lifecycle = 0;
   let disposed = false;
 
@@ -72,15 +83,28 @@ export function installBadgeWorker(api: typeof chrome = chrome): () => void {
     return current();
   }
 
-  async function begin(tabId: number): Promise<{ token: string } | { ok: false }> {
+  function notifyManual(tabId: number, phase: 'begin' | 'finish', state: ScanState): void {
+    if (!state.automatic) for (const listener of manualListeners) listener(tabId, phase, state.token);
+  }
+
+  async function begin(tabId: number, automatic = false): Promise<{ token: string } | { ok: false }> {
     // Allocate before the first await so a later begin or navigation invalidates it.
-    const state: ScanState = { token: crypto.randomUUID(), finishing: false };
+    const state: ScanState = { token: crypto.randomUUID(), finishing: false, automatic };
     scans.set(tabId, state);
+    notifyManual(tabId, 'begin', state);
     try {
-      const cleared = await enqueue(tabId, () => clear(tabId, () => scans.get(tabId) === state));
+      // Same-document automatic rechecks retain the previous count while reading.
+      // Navigation has already invalidated and cleared any older document's badge.
+      const mustClear = !automatic || dirtyTabs.has(tabId);
+      const cleared = await enqueue(tabId, () => mustClear
+        ? clear(tabId, () => scans.get(tabId) === state)
+        : Promise.resolve(!disposed && scans.get(tabId) === state));
+      if (cleared && scans.get(tabId) === state) dirtyTabs.delete(tabId);
+      if (!cleared) notifyManual(tabId, 'finish', state);
       return cleared ? { token: state.token } : { ok: false };
     } catch {
       if (scans.get(tabId) === state) scans.delete(tabId);
+      notifyManual(tabId, 'finish', state);
       return { ok: false };
     }
   }
@@ -88,6 +112,7 @@ export function installBadgeWorker(api: typeof chrome = chrome): () => void {
   async function finish(message: Extract<BadgeMessage, { operation: 'finish' }>): Promise<{ ok: boolean }> {
     const state = scans.get(message.tabId);
     if (!state || state.token !== message.token) return { ok: false };
+    if (message.count !== null && message.count > 0 && state.finishing) return { ok: false };
     try {
       if (message.count === null || message.count === 0) {
         // A cancellation can supersede a positive finish whose Chrome write is
@@ -95,11 +120,12 @@ export function installBadgeWorker(api: typeof chrome = chrome): () => void {
         scans.delete(message.tabId);
         return { ok: await enqueue(message.tabId, () => clear(message.tabId, () => !scans.has(message.tabId))) };
       }
-      if (state.finishing) return { ok: false };
       state.finishing = true;
       return { ok: await enqueue(message.tabId, () => publish(message.tabId, state, message.count as number)) };
     } catch {
       return { ok: false };
+    } finally {
+      notifyManual(message.tabId, 'finish', state);
     }
   }
 
@@ -120,12 +146,14 @@ export function installBadgeWorker(api: typeof chrome = chrome): () => void {
   function onUpdated(tabId: number, change: chrome.tabs.OnUpdatedInfo): void {
     if (change.status !== 'loading' && typeof change.url !== 'string') return;
     scans.delete(tabId);
+    dirtyTabs.add(tabId);
     // This runs even after an idle worker restart when no scan token remains.
     void enqueue(tabId, () => clear(tabId, () => !scans.has(tabId))).catch(() => {});
   }
 
   function onRemoved(tabId: number): void {
     scans.delete(tabId);
+    dirtyTabs.delete(tabId);
     queues.delete(tabId);
   }
 
@@ -143,6 +171,7 @@ export function installBadgeWorker(api: typeof chrome = chrome): () => void {
       for (const tab of tabs) {
         if (typeof tab.id !== 'number' || scans.has(tab.id)) continue;
         const tabId = tab.id;
+        dirtyTabs.add(tabId);
         void enqueue(tabId, () => clear(tabId, () => lifecycle === epoch && !scans.has(tabId))).catch(() => {});
       }
     }, () => {});
@@ -154,14 +183,30 @@ export function installBadgeWorker(api: typeof chrome = chrome): () => void {
   api.runtime.onInstalled.addListener(resetForLifecycle);
   api.runtime.onStartup.addListener(resetForLifecycle);
 
-  return () => {
+  const dispose = () => {
     disposed = true;
     scans.clear();
     queues.clear();
+    dirtyTabs.clear();
+    manualListeners.clear();
     api.runtime.onMessage.removeListener(onMessage);
     api.tabs.onUpdated.removeListener(onUpdated);
     api.tabs.onRemoved.removeListener(onRemoved);
     api.runtime.onInstalled.removeListener(resetForLifecycle);
     api.runtime.onStartup.removeListener(resetForLifecycle);
   };
+
+  return Object.assign(dispose, {
+    beginAutomatic(tabId: number, signal?: AbortSignal): BadgeScan {
+      return createBadgeScan(
+        () => begin(tabId, true),
+        (token, count) => finish({ channel: CHANNEL, operation: 'finish', tabId, token, count }),
+        signal,
+      );
+    },
+    onManualScan(listener: ManualListener): () => void {
+      manualListeners.add(listener);
+      return () => { manualListeners.delete(listener); };
+    },
+  });
 }

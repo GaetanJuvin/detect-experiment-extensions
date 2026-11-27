@@ -1,5 +1,22 @@
 # Validation record
 
+## Version 0.2.3 alpha
+
+Checked November 27, 2026. The user reported that a badge appearing only after opening the popup defeats its purpose. This update moves automatic detection into the background worker so supported evidence produces a badge before the first toolbar click.
+
+| Check | Result | Scope |
+| --- | --- | --- |
+| Type checking | Passed | Source and tests |
+| Automated tests | **78 passed, 0 failed, 0 skipped** | 10 automatic scheduler, 12 badge worker, 18 collector, 15 validator, 15 coordinator, 6 storage, and 2 popup tests |
+| Packaged build | Passed | Source rebuilt into committed `dist/`; exact HTTP(S) permission boundary checked |
+| Updated browser smoke suite | Awaiting GitHub Actions | 22 checks, including before-click and delayed-runtime regressions |
+
+The manifest now includes exactly `http://*/*` and `https://*/*` host access alongside `activeTab`, `scripting`, and `storage`. This is the intended capability change needed for the requested automatic badge. It adds no cookies, history, tabs, webRequest, webNavigation, or debugger API permissions. Chrome's site-access restrictions still apply.
+
+The browser suite verifies a red mixed-provider count before any toolbar action or popup, detection of a runtime initialized 1.5 seconds after page load, automatic LegalZoom cookie detection, cross-origin and SPA navigation, restricted browser pages, tab isolation, and the existing save/export/delete flow. Automatic reports are discarded after badge updates, and storage is checked for the absence of implicit report or page-context retention.
+
+Automatic checks use a finite delayed retry burst rather than continuous event tracking. Consent or runtime initialization after that window requires a later tab activation, navigation, or manual refresh. This release does not broaden adapter compatibility or establish live-vendor behavior from synthetic fixtures.
+
 ## Version 0.2.2 alpha
 
 Checked November 26, 2026. This update adds the requested visible red toolbar badge for the latest scan's evidence count.

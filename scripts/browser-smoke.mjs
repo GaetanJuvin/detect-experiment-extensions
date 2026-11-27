@@ -69,10 +69,11 @@ function assertPrivateFieldsExcluded(value, expectedOrigin) {
 async function main() {
   const manifest = JSON.parse(await readFile(path.join(extensionPath, 'manifest.json'), 'utf8'));
   assert.deepEqual([...manifest.permissions].sort(), ['activeTab', 'scripting', 'storage']);
-  assert(!manifest.host_permissions?.length, 'Production manifest must have no permanent host access');
+  assert.deepEqual([...manifest.host_permissions].sort(), ['http://*/*', 'https://*/*'],
+    'Automatic inspection must request only HTTP(S) host access');
   assert(!manifest.optional_host_permissions?.length, 'Smoke test must not depend on optional host grants');
-  assert(!manifest.content_scripts?.length, 'Production extension must remain click-to-scan');
-  pass('production permission boundary');
+  assert(!manifest.content_scripts?.length, 'Automatic inspection must use the trusted worker coordinator');
+  pass('production automatic-inspection permission boundary');
 
   const fixtures = new Map(await Promise.all(
     ['mixed.html', 'empty.html', 'malformed.html', 'legalzoom.html'].map(async name => [name, await readFile(path.join(fixturePath, name))]),
@@ -89,7 +90,7 @@ async function main() {
   });
   const port = server.address().port;
   const origin = `http://127.0.0.1:${port}`;
-  // Different loopback hostname gives a genuinely different origin for revocation.
+  // Different loopback hostname gives a genuinely different origin for navigation.
   const otherOrigin = `http://localhost:${port}`;
   // This exact URL is fulfilled from memory below. The live website is never fetched.
   const legalzoomOrigin = 'https://www.legalzoom.com';
@@ -149,6 +150,7 @@ async function main() {
   const extensionId = new URL(worker.url()).host;
   const cdp = await browser.newBrowserCDPSession();
   const page = context.pages()[0] || await context.newPage();
+  let actionInvocations = 0;
 
   function targetSummary(info) {
     let url = '';
@@ -213,11 +215,11 @@ async function main() {
     }, tabId);
   }
 
-  async function waitForBadge(tabId, count) {
+  async function waitForBadge(tabId, count, waitMs = 5000) {
     const expectedText = count === 0 ? '' : count > 99 ? '99+' : String(count);
     const expectedTitle = count === 0 ? manifest.action.default_title
       : `Experiment Inspector: ${count} evidence ${count === 1 ? 'record' : 'records'} in the latest scan (includes stored or historical evidence).`;
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + waitMs;
     let observed;
     do {
       observed = await readBadge(tabId);
@@ -241,10 +243,11 @@ async function main() {
       timeout,
     }).then(popup => ({ popup }), error => ({ error }));
     try {
+      actionInvocations++;
       await cdp.send('Extensions.triggerAction', { id: extensionId, targetId: target.targetId });
       if (!unavailable) {
         const permission = await permissionProbe(false);
-        assert.equal(permission.granted, true, 'The native action did not grant activeTab access');
+        assert.equal(permission.granted, true, 'The website must be accessible through the production host grant');
       }
       const result = await popupPromise;
       if (result.error) throw result.error;
@@ -278,7 +281,7 @@ async function main() {
           }),
         ]);
         console.error('Native popup diagnostics:', JSON.stringify({
-          activeTabGranted: diagnostics[1].granted,
+          websiteAccessible: diagnostics[1].granted,
           targets: diagnostics[0].targetInfos.slice(0, 8).map(targetSummary),
           recentTargets: targetEvents,
         }));
@@ -300,19 +303,39 @@ async function main() {
     return JSON.parse(await readFile(file, 'utf8'));
   }
 
-  stage = 'mixed-fixture-and-activeTab';
+  stage = 'automatic-mixed-fixture-before-action';
   await page.goto(`${origin}/mixed.html?private=SYNTHETIC_QUERY_SECRET_NEVER_EXPORT#SYNTHETIC_FRAGMENT_SECRET_NEVER_EXPORT`);
   await page.waitForFunction(() => window.__fixture?.ready === true);
   const before = await permissionProbe();
-  assert.equal(before.granted, false, 'Injection unexpectedly succeeded before a real action');
-  assert.match(before.error, /cannot access|permission|not been invoked/i);
+  assert.equal(before.granted, true, 'HTTP(S) host access must allow inspection before a toolbar action');
   const fixtureTabId = await activeTabId();
-  pass('activeTab denies injection before toolbar action');
+  await waitForBadge(fixtureTabId, 12);
+  assert.equal(actionInvocations, 0, 'Automatic badge must be verified before the first toolbar action');
+  assert(!context.pages().some(item => item.url().startsWith(`chrome-extension://${extensionId}/`)),
+    'Automatic inspection must not open a popup');
+  assert.deepEqual(await worker.evaluate(() => chrome.storage.local.get(null)), {},
+    'Automatic inspection must not persist reports, counts, or page context');
+  pass('red badge appears automatically on a loaded page before any toolbar action');
+
+  stage = 'automatic-delayed-runtime-before-action';
+  await context.clearCookies();
+  await page.goto(`${origin}/mixed.html?delay=1500&private=SYNTHETIC_QUERY_SECRET_NEVER_EXPORT#SYNTHETIC_FRAGMENT_SECRET_NEVER_EXPORT`);
+  assert.equal(await page.evaluate(() => Boolean(window.__fixture?.ready)), false,
+    'Delayed fixture must not initialize before the automatic retry is exercised');
+  await waitForBadge(fixtureTabId, 0);
+  await page.waitForFunction(() => window.__fixture?.ready === true);
+  await waitForBadge(fixtureTabId, 12, 12_000);
+  assert.equal(actionInvocations, 0, 'Delayed detection must not depend on opening the extension');
+  assert.equal((await savedReports()).length, 0);
+  pass('bounded automatic rechecks detect a runtime that loads after the initial page scan');
+
+  stage = 'native-popup-details';
   let popup = await openAction();
   const mixed = await exportFrom(popup);
   assert.equal(mixed.schemaVersion, 1);
   assert.equal(mixed.coverage.frameScope, 'top-level');
   assert.equal(mixed.coverage.snapshot, true);
+  assert.equal(mixed.findings.length, 12, 'Popup and pre-click badge must describe the same fixture evidence');
   assertPrivateFieldsExcluded(mixed, origin);
   assert.deepEqual([...new Set(mixed.findings.map(item => item.provider))].sort(), ['abtasty', 'optimizely', 'vwo']);
   for (const provider of ['optimizely', 'abtasty', 'vwo']) {
@@ -363,7 +386,7 @@ async function main() {
   assert.equal(records.length, 0, 'Deleted report remains in local storage');
   pass('explicit save, saved JSON roundtrip, and deletion');
   await popup.close();
-  assert.equal((await permissionProbe()).granted, true, 'Action did not grant access to the fixture tab');
+  assert.equal((await permissionProbe()).granted, true, 'Host access must remain available after popup closure');
   await waitForBadge(fixtureTabId, mixed.findings.length);
 
   stage = 'badge-retention-and-tab-isolation';
@@ -378,14 +401,13 @@ async function main() {
   await page.bringToFront();
   pass('badge survives popup closure and remains isolated to the inspected tab');
 
-  stage = 'cross-origin-revocation-and-empty';
+  stage = 'automatic-cross-origin-and-empty';
   await context.clearCookies();
   await page.goto(`${otherOrigin}/empty.html`);
-  const revoked = await permissionProbe();
-  assert.equal(revoked.granted, false, 'Cross-origin navigation did not revoke activeTab');
-  assert.match(revoked.error, /cannot access|permission|not been invoked/i);
+  const navigated = await permissionProbe();
+  assert.equal(navigated.granted, true, 'Automatic inspection must work on a new HTTP(S) origin without a toolbar action');
   await waitForBadge(fixtureTabId, 0);
-  pass('activeTab revoked after cross-origin navigation');
+  pass('cross-origin navigation automatically clears prior evidence without another toolbar action');
   popup = await openAction();
   const empty = await exportFrom(popup);
   assert.equal(empty.status, 'complete');
@@ -417,8 +439,13 @@ async function main() {
   await page.goto(`${legalzoomOrigin}${legalzoomPath}?private=SYNTHETIC_QUERY_SECRET_NEVER_EXPORT#SYNTHETIC_FRAGMENT_SECRET_NEVER_EXPORT`);
   await page.waitForFunction(() => window.__fixture?.ready === true);
   assert.equal(legalzoomFixtureLoads, 1, 'Domain-scoped fixture must be served exactly once from memory');
-  assert.equal((await permissionProbe()).granted, false, 'The new fixture origin must require a fresh action');
+  assert.equal((await permissionProbe()).granted, true, 'HTTPS host access must support the domain-scoped fixture');
   const cookiesBefore = (await context.cookies(legalzoomOrigin)).sort((a, b) => a.name.localeCompare(b.name));
+  const actionsBeforeLegalzoom = actionInvocations;
+  await waitForBadge(fixtureTabId, 4);
+  assert.equal(actionInvocations, actionsBeforeLegalzoom, 'LegalZoom badge must update before its popup is opened');
+  assert.equal((await savedReports()).length, 0, 'Automatic domain-specific inspection must not save a report');
+  pass('four stored LegalZoom records produce an automatic badge before opening the popup');
   popup = await openAction();
   const legalzoom = await exportFrom(popup);
   assert.equal(legalzoom.status, 'complete');
@@ -496,18 +523,21 @@ async function main() {
 
   stage = 'badge-spa-navigation';
   await waitForBadge(fixtureTabId, 3);
+  const actionsBeforeRoute = actionInvocations;
   await page.evaluate(() => {
     delete window.optimizely;
+    document.cookie = 'test_segment_exp-service-card=; Max-Age=0; Path=/; SameSite=Lax';
     history.pushState({}, '', '?route=after-scan');
   });
-  await waitForBadge(fixtureTabId, 0);
-  // A new automatic scan would immediately rediscover the three stored cookies.
-  await new Promise(resolve => setTimeout(resolve, 500));
-  assert.equal((await readBadge(fixtureTabId)).text, '');
-  pass('SPA route changes clear stale badges without automatically rescanning');
+  await waitForBadge(fixtureTabId, 2);
+  assert.equal(actionInvocations, actionsBeforeRoute, 'Route inspection must not depend on opening the extension');
+  pass('SPA route changes automatically replace stale counts with current evidence');
 
   stage = 'badge-unavailable-page';
-  await page.goto('about:blank');
+  await page.goto('chrome://version/');
+  await waitForBadge(fixtureTabId, 0);
+  assert.equal((await permissionProbe()).granted, false, 'HTTP(S) access must not permit restricted browser pages');
+  pass('navigation to a restricted browser page clears the automatic badge and cannot inject');
   popup = await openAction({ unavailable: true });
   await waitForBadge(fixtureTabId, 0);
   pass('an unavailable browser-page scan keeps the toolbar badge blank');

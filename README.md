@@ -1,6 +1,6 @@
 # Experiment Inspector
 
-Version 0.2.2 alpha. A Chrome extension that reads existing experiment assignment evidence from the page you choose to inspect.
+Version 0.2.3 alpha. A Chrome extension that automatically checks web pages for existing experiment assignment evidence and shows a red toolbar badge before you open the popup.
 
 The package contains a prebuilt extension in `dist/`, TypeScript and React source, the specification, synthetic test pages, and reproducible build and test scripts.
 
@@ -10,21 +10,24 @@ The package contains a prebuilt extension in `dist/`, TypeScript and React sourc
 2. In desktop Chrome, open `chrome://extensions`.
 3. Enable **Developer mode**.
 4. Click **Load unpacked** and select the `dist` folder inside the extracted or cloned repository. For a GitHub ZIP, this is usually `detect-experiment-extensions-main/dist`. Select the folder containing `manifest.json`.
-5. Open a normal website. Click the Extensions puzzle icon and choose **Experiment Inspector**. You can pin it to the toolbar.
+5. Pin **Experiment Inspector** from the Extensions puzzle menu. Allow site access on the websites you want inspected; choose **On all sites** for automatic detection across normal web pages.
+6. Open or reload a normal website. When supported evidence is found, a red count appears on the icon automatically. Click the icon to inspect the details.
 
-Opening the popup grants temporary access to that tab and starts a scan. **Refresh** takes a new snapshot. **Save snapshot** retains a report on this computer; **Saved** reopens or deletes it. **Export JSON** downloads normalized evidence for the selected report.
+Automatic checks run as pages load and routes change. Opening the popup takes a fresh detailed snapshot of that tab. **Refresh** takes another snapshot. **Save snapshot** retains a report on this computer; **Saved** reopens or deletes it. **Export JSON** downloads normalized evidence for the selected report.
 
 You do not need Node.js or npm to load the prebuilt extension. Chrome 120 or later is required. The alpha is not published in the Chrome Web Store.
 
 ### Update an existing installation
 
-Download the latest repository ZIP, replace the contents of the **same `dist` folder you originally loaded**, and click **Reload** on Experiment Inspector in `chrome://extensions`. Reopen the popup and check that its version label says **ALPHA 0.2.2**, then refresh the scan. Keeping the same extension folder preserves its local saved reports.
+Download the latest repository ZIP, replace the contents of the **same `dist` folder you originally loaded**, and click **Reload** on Experiment Inspector in `chrome://extensions`. Version 0.2.3 adds HTTP(S) site access for automatic checks; accept Chrome's permission prompt if shown and check **Details → Site access → On all sites** for automatic detection everywhere. Refresh the website after updating. The popup's version label is **ALPHA 0.2.3**. Keeping the same extension folder preserves its local saved reports.
 
 ### Red toolbar badge
 
-Pin Experiment Inspector from Chrome's Extensions menu to keep its icon visible. After a scan finds evidence, the toolbar icon shows the number of records in **white on a red badge**. Stored and historical records count too: the LegalZoom four-cookie example produces **4** even though current participation is unverified. The tooltip describes it as evidence from the latest scan; it is not a count of confirmed active experiments. Counts above 99 display as `99+`.
+Pin Experiment Inspector from Chrome's Extensions menu to keep its icon visible. A background scan checks pages automatically, and the toolbar icon shows the number of records in **white on a red badge** when evidence is found. You do not need to click the extension first. Stored and historical records count too: the LegalZoom four-cookie example produces **4** even though current participation is unverified. The tooltip describes it as evidence from the latest scan; it is not a count of confirmed active experiments. Counts above 99 display as `99+`.
 
-The badge belongs to the scanned tab and stays after the popup closes. It clears when a new scan starts, the tab navigates or reloads, its SPA route changes, or the scan returns no findings or is unavailable. Opening a saved report does not replace the current tab's badge. Scanning remains user-invoked; opening or navigating a page does not automatically inspect it.
+The badge belongs to the scanned tab and stays after the popup closes. Navigation and reloads clear the previous page's count, then automatically inspect the new page. SPA route changes also trigger a new check. Empty or inaccessible pages leave the badge blank. Opening a saved report does not replace the current tab's badge.
+
+Each page-load or activation check has a finite set of delayed rechecks for libraries that initialize later. There is no endless polling. If consent or another interaction initializes a platform after that window, switch away and back to the tab, or use **Refresh** in the popup. Manual inspection cancels the current automatic retry burst. Automatic reports are discarded after updating the badge; only **Save snapshot** retains a report.
 
 ## Supported sources
 
@@ -43,7 +46,7 @@ These adapters have been checked against controlled synthetic fixtures. Compatib
 
 ## Scope and limits
 
-- Each scan inspects the top-level page, not cross-origin frames, all browsing tabs, or browser history.
+- Each scan inspects one tab's top-level page. Automatic checks respond to page loads, route changes, and tab activation. Cross-origin frames and browser history are not inspected.
 - Decisions made entirely on a server may leave no readable browser evidence. An empty result does not establish that a site has no experiments.
 - Snapshot evidence cannot prove that a change rendered, remained visible, affected a price, or was seen by a person.
 - Scans do not force variants, create assignments, evaluate unused flags, grant consent, register ongoing vendor callbacks, or emit tracking events.
@@ -52,11 +55,13 @@ These adapters have been checked against controlled synthetic fixtures. Compatib
 - The maximum is 100 findings and a 128 KiB normalized report, with a fair bounded budget for each adapter. Truncation is reported.
 - Scans have a three-second wait limit. The extension cannot interrupt arbitrary synchronous code inside a page's vendor getter.
 - Save up to 20 local reports. Delete an older report before saving another. No report is removed automatically to make space.
-- Price capture and comparison, further vendor adapters, and continuous observation are later phases in `SPEC.md`.
+- Price capture and comparison, further vendor adapters, and continuous event observation are later phases in `SPEC.md`.
 
 ## Privacy and permissions
 
-The manifest requests only `activeTab`, `scripting`, and `storage`. It has no permanent host permissions, background browsing collection, analytics, server, remote detector code, or model calls.
+The manifest requests `activeTab`, `scripting`, and `storage`, plus `http://*/*` and `https://*/*` host access. Site access enables the requested badge before any toolbar click. Chrome's extension settings can restrict it to selected sites. Restricted browser pages and the Chrome Web Store remain inaccessible. No `cookies`, `history`, `tabs`, `webRequest`, or `debugger` permission is requested.
+
+Automatic scans run locally and retain no reports, cookies, page URLs, or browsing history. The extension has no analytics, server, remote detector code, or model calls.
 
 The collector reads only known fields and keeps raw cookie strings transient. A separate validator reconstructs the permitted report. Saved reports and JSON exports include the website origin and normalized experiment evidence. They omit full page URLs, query strings, fragments, browser tab/document IDs, raw cookie values, visitor IDs, authentication values, and arbitrary SDK objects. Report data is limited to trusted extension contexts.
 
@@ -79,7 +84,7 @@ After rebuilding, click **Reload** for the extension in `chrome://extensions`, t
 
 GitHub Actions runs type checking, automated tests, a reproducible-build check against the committed `dist/`, and the packaged browser smoke test. The latest run's result is available on the repository's **Actions** tab. The prebuilt extension includes the licenses of its bundled React dependencies in `dist/THIRD_PARTY_NOTICES.txt`.
 
-`src/collector.ts` is a self-contained function injected into the page's MAIN execution world. `src/validate.ts` validates its returned data in the extension. `src/scan.ts` fixes the target tab, checks page identity, and manages the deadline. `src/storage.ts` reconstructs saved/exported reports. `src/popup.tsx` presents findings and local report controls.
+`src/collector.ts` is a self-contained function injected into the page's MAIN execution world. `src/validate.ts` validates its returned data in the extension. `src/scan.ts` fixes the target tab, checks page identity, and manages the deadline. The background automatic coordinator schedules bounded checks from browser tab events and uses the same validated scan path. `src/badge-worker.ts` serializes tab-specific badge writes and rejects stale scan tokens. `src/storage.ts` reconstructs saved/exported reports. `src/popup.tsx` presents findings and local report controls.
 
 ## Controlled browser check
 
@@ -89,7 +94,7 @@ npm run build
 npm run test:browser
 ```
 
-The browser check uses synthetic local pages and a real toolbar action to exercise `activeTab`. It does not add host permissions to the production manifest. It requires a Chromium version supporting the CDP `Extensions.triggerAction` command. The script exits with an error if the browser cannot launch or an assertion fails; it does not silently report a skipped run as a pass.
+The browser check uses synthetic pages with the production HTTP(S) permissions. It verifies automatic badges before any toolbar action, late runtime initialization, navigation, and tab isolation, then opens the real native popup to exercise detailed reports. It requires a Chromium version supporting the CDP `Extensions.triggerAction` command. The script exits with an error if the browser cannot launch or an assertion fails; it does not silently report a skipped run as a pass.
 
 To inspect fixtures manually, serve the project directory locally, visit `tests/fixtures/mixed.html`, and click the installed extension. Fixture pages are prominently labeled synthetic and never load real vendor libraries.
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scanCurrentTab } from '../src/scan';
+import { scanCurrentTab, scanTab } from '../src/scan';
 import type { CollectorSnapshot } from '../src/shared/types';
 import { fixtureUrl, snapshotFixture } from './report-fixture';
 import { BADGE_CHANNEL } from '../src/badge';
@@ -196,4 +196,42 @@ test('an aborted scan cancels a badge token that arrives after cancellation', as
   resolveBegin({ token: 'late-begin-token' });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(messages[1], { channel: BADGE_CHANNEL, operation: 'finish', tabId: 42, token: 'late-begin-token', count: null });
+});
+
+test('automatic inspection stays bound to its supplied tab and uses the internal badge', async () => {
+  const calls = scanMock();
+  chrome.tabs.query = (async () => { throw new Error('Automatic inspection must not retarget the active tab.'); }) as typeof chrome.tabs.query;
+  chrome.tabs.get = (async (tabId: number) => {
+    assert.equal(tabId, 7);
+    return { id: tabId, url: fixtureUrl };
+  }) as typeof chrome.tabs.get;
+  const counts: Array<number | null> = [];
+  const report = await scanTab(7, { badge: { finish: async count => {
+    assert.equal(calls.length, 3, 'Publish only after the same final document check as a popup scan.');
+    counts.push(count);
+  } } });
+  assert.equal(report.status, 'complete');
+  assert.deepEqual(counts, [report.findings.length]);
+  assert(calls.every(call => call.target.tabId === 7));
+  assert.doesNotMatch(JSON.stringify(report), /private=never-export|document-one|tabId/);
+});
+
+test('automatic inspection clears its initial badge when its target disappears before lookup', async () => {
+  scanMock();
+  chrome.tabs.get = (async () => { throw new Error('Closed https://private.example.test/?secret=never-export'); }) as typeof chrome.tabs.get;
+  const counts: Array<number | null> = [];
+  const report = await scanTab(7, { badge: { finish: async count => { counts.push(count); } } });
+  assert.equal(report.status, 'unavailable');
+  assert.deepEqual(counts, [null]);
+  assert.doesNotMatch(JSON.stringify(report), /private\.example|never-export/);
+});
+
+test('automatic inspection rejects route changes and never publishes their mixed snapshot', async () => {
+  scanMock({ finalRoute: 'https://example.test/new-route' });
+  chrome.tabs.get = (async () => ({ id: 7, url: fixtureUrl } as chrome.tabs.Tab)) as typeof chrome.tabs.get;
+  const counts: Array<number | null> = [];
+  const report = await scanTab(7, { badge: { finish: async count => { counts.push(count); } } });
+  assert.equal(report.status, 'unavailable');
+  assert.deepEqual(report.findings, []);
+  assert.deepEqual(counts, [null]);
 });

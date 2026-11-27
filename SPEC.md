@@ -1,12 +1,20 @@
 # Experiment Detection Chrome Extension Specification
 
-**Draft 0.2 · November 26, 2026**
+**Implementation specification · 0.2.3 alpha · November 27, 2026**
 
 Build a Chrome extension that detects website experimentation across multiple providers and reports the assignments visible to the current browser session. The first release targets Optimizely Web, AB Tasty, and VWO/Wingify, with a distinct evidence capability for each adapter. Every finding includes its source and uncertainty. A later release will associate observed prices with assignments and compare equivalent offers.
 
-The first release is a user-invoked snapshot inspector with a provider-neutral core. Platform recognition, assignment extraction, and evidence of application are separate capabilities. The implementation choices and acceptance criteria below define the proposed build.
+The inspector has a provider-neutral core. It checks pages automatically for the toolbar badge and takes a fresh detailed snapshot when the popup opens. Platform recognition, assignment extraction, and evidence of application are separate capabilities. The implementation choices and acceptance criteria below define the build.
 
-## Implementation addendum: 0.2.2 alpha
+## Implementation addendum: 0.2.3 alpha
+
+The user clarified that a badge appearing only after clicking the extension defeats its purpose. Automatic detection therefore runs before the popup opens, using HTTP(S) host access. This supersedes the click-only collection boundary of earlier versions.
+
+The background worker checks a tab after page completion, SPA route changes, and tab activation, with a finite set of delayed rechecks for late runtime initialization. Existing tabs are checked after installation or browser startup. Each check uses the same fixed-tab, fixed-document collector and validator as the popup. Navigation immediately invalidates old work. Delayed rechecks preserve the visible badge while collecting, and a valid newer result replaces it.
+
+Manual inspection cancels the current automatic burst. A later tab activation or navigation can start a fresh burst, including after consent initializes a previously unavailable library. There is no endless polling or vendor callback registration. Automatic reports are discarded after updating the badge; reports are persisted only through the explicit save action. This release adds no cookies, history, tabs, webRequest, or debugger API permissions.
+
+## Historical addendum: 0.2.2 alpha
 
 The toolbar icon displays a white evidence-record count on a red badge after a completed scan. The count includes stored and historical records; it does not imply confirmed active participation. Zero findings leave the badge blank, and counts above 99 display as `99+`. The tooltip identifies the count as evidence from the latest scan.
 
@@ -14,7 +22,7 @@ Badge state belongs to the inspected tab and persists after the popup closes. St
 
 Scanning remains user-invoked. Badge messages carry only a transient tab ID, scan token, and bounded count. They add no permissions, background collection, or automatic report persistence. Reports from versions 0.2.0 and 0.2.1 remain readable with their original version and coverage.
 
-## Implementation addendum: 0.2.1 alpha
+## Historical addendum: 0.2.1 alpha
 
 A user-reported LegalZoom page showed `test_segment_exp-…` and `test_segment_experiment-…` cookies with `Control` and URL-encoded `Variation 1` labels, while the initial vendor-only inspector returned no findings. Version 0.2.1 adds a site-specific cookie adapter scoped to `legalzoom.com` and its subdomains.
 
@@ -34,7 +42,7 @@ The extension reports client-visible evidence. It cannot establish that an inacc
 
 | Capability | Initial release | Later release |
 | --- | --- | --- |
-| Inspect a page | User clicks the extension to inspect the current top-level document | Optional ongoing observation with explicit site access |
+| Inspect a page | Automatic bounded top-level checks for the badge; open the popup for a detailed snapshot | Continuous event observation if separately designed |
 | Provider adapters | Optimizely Web runtime state, AB Tasty runtime state, and VWO/Wingify stored assignment evidence | Adobe Target, Dynamic Yield, Kameleoon, SDK platforms, and explicit site-specific adapters |
 | Findings | Platform, campaign kind, assignment, activity, exclusion or holdback, historical evidence, and coverage limitations | Changes across visits and directly observed application events |
 | Evidence sources | Public runtime snapshots, existing vendor event records, and bounded recognized cookie or storage signals | Additional sources when they justify added permissions |
@@ -48,7 +56,7 @@ The initial extension will not change assignments, override variants, clear cook
 
 # User experience
 
-1. The user opens the extension on a website. Inspection starts for that tab and document.
+1. Loading or navigating a website triggers automatic inspection for that tab and document. A red count appears when supported evidence is found, before the user opens the extension. Opening the popup starts a fresh detailed inspection.
 
 2. The popup shows a brief inspection state, then the observation time and a summary of current findings.
 
@@ -86,7 +94,7 @@ A missing boolean stays unknown. It must never default to false. An adapter may 
 
 Every normalized conclusion must reference at least one evidence record. AI output cannot satisfy the evidence requirement for an assignment. Multiple simultaneous experiments and multiple providers remain separate records. A flag evaluation, personalization decision, or downloaded configuration is not an experiment unless the provider evidence establishes that classification.
 
-“Active participation reported” describes a website runtime report. A vendor’s stored execution event may support “Application reported,” but does not establish that the change remains present or visible. Viewport visibility and analytics exposure are separate concepts. The initial release reads snapshots and existing event records; it does not reconstruct events missed before the user invoked it.
+“Active participation reported” describes a website runtime report. A vendor’s stored execution event may support “Application reported,” but does not establish that the change remains present or visible. Viewport visibility and analytics exposure are separate concepts. The inspector reads snapshots and existing event records; it does not reconstruct events missed before a scan.
 
 # Provider detection
 
@@ -146,17 +154,18 @@ Use TypeScript throughout, Chrome Manifest V3, and a small React popup. Keep col
 
 ```mermaid
 flowchart TD
+  Events["Browser tab events"] --> Automatic["Bounded automatic checks"]
+  Automatic --> Coordinator["Scan coordinator"]
   UI["Popup"] --> Coordinator["Scan coordinator"]
   Coordinator --> Runtime["Page runtime collector"]
-  Coordinator --> Signals["Isolated signal collector"]
   Runtime --> Validator["Validate and redact"]
-  Signals --> Validator
   Validator --> Reducer["Interpret evidence"]
   Reducer --> UI
-  Reducer --> Reports["Explicitly saved local reports"]
+  Reducer --> Badge["Tab badge"]
+  UI --> Reports["Explicitly saved local reports"]
 ```
 
-The scan coordinator runs in the extension context and fixes the target tab at the start of the request. A bundled MAIN-world function reads exposed vendor globals. A narrow isolated-world collector reads permitted page signals. The collectors return small plain-data objects through `chrome.scripting.executeScript()` results. Chrome supplies frame and document identifiers with injection results. [Chrome scripting API](https://developer.chrome.com/docs/extensions/reference/api/scripting)
+The scan coordinator runs in the extension context and fixes the target tab at the start of the request. A bundled MAIN-world function reads exposed vendor globals and supported page signals, returning bounded plain-data objects through `chrome.scripting.executeScript()` results. A separate trusted validator reconstructs the permitted fields. Chrome supplies frame and document identifiers with injection results. [Chrome scripting API](https://developer.chrome.com/docs/extensions/reference/api/scripting)
 
 Avoid a page-wide message bridge in the initial implementation. Page-originated data must never become an extension command, an arbitrary network destination, or executable code.
 
@@ -173,14 +182,15 @@ No backend, remote database, login flow, or model call is required for the first
 | `activeTab` | Temporary access after the user invokes the extension |
 | `scripting` | Run the packaged collectors in the selected tab |
 | `storage` | Store preferences and explicitly saved normalized reports |
+| HTTP(S) host access | Run automatic checks on permitted web pages before a toolbar click |
 
-The initial manifest has no permanent host access and no `cookies`, `history`, `webRequest`, or `debugger` permission. A separate `tabs` permission is unnecessary for the planned scan.
+The manifest has exactly `http://*/*` and `https://*/*` host access. It requests no `cookies`, `history`, `webRequest`, `webNavigation`, `tabs`, or `debugger` permission. The automatic badge was requested by the user and needs site access beyond temporary `activeTab` access. Chrome can restrict host access to selected sites. [Chrome permissions](https://developer.chrome.com/docs/extensions/develop/concepts/declare-permissions)
 
-Chrome’s `activeTab` access survives same-origin navigation but is revoked after cross-origin navigation or tab closure. It does not allow inspection of restricted browser pages. The extension must surface those limitations and request a fresh invocation when required. [Chrome activeTab permission](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)
+Chrome’s `activeTab` access remains a manual fallback where applicable. Automatic checks require the matching host grant. Restricted browser pages and the Chrome Web Store remain unavailable; no scan should attempt to bypass Chrome's restrictions. [Chrome activeTab permission](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)
 
 Inspect only the top-level document in the initial release. The coverage field must say so. Page-JavaScript-accessible cookies and the page’s permitted local storage are the only storage sources; hidden or inaccessible storage must not be presented as inspected.
 
-Use manual refresh for changes after the snapshot, including SPA route changes. Do not imply continuous tracking or automatic reinjection. Cancel superseded scans and discard late responses whose scan or document identity no longer matches.
+Page completion, SPA route changes, and tab activation trigger automatic checks with a finite retry burst. Manual refresh remains available. Do not imply continuous event tracking. Cancel superseded scans and discard late responses whose scan or document identity no longer matches.
 
 # Normalized data contract
 
@@ -206,7 +216,7 @@ Keep only transient scan state unless the user saves a report. Saved reports rem
 
 # Privacy and input handling
 
-The first release sends no scan data to a server and has no browsing telemetry. It scans only after invocation and has no automatic history collection or cloud sync.
+The extension sends no scan data to a server and has no browsing telemetry. Automatic scan state and reports remain transient; the badge stores only the displayed count in Chrome's action state. It has no browsing-history collection or cloud sync. Local reports are retained only when the user explicitly saves them.
 
 Raw cookie and storage values, when needed for a supported parser, remain transient inside the collector. Return only the permitted normalized fields. Exclude raw values from logs, exception messages, reports, and exports. Restrict access to saved extension data to the extension’s trusted contexts.
 
@@ -228,7 +238,7 @@ These are proposed acceptance targets to measure during implementation:
 
 - Bound names and other display strings to 256 characters, preserving a truncation marker.
 
-- Stop retries after the deadline or when the popup closes. There must be no periodic collection after the scan ends.
+- Stop each scan after its deadline. Popup closure cancels an incomplete manual scan. Automatic checks have only a finite burst of delayed rechecks; navigation or tab closure cancels superseded work. There must be no endless polling after that burst ends.
 
 - Perform no full-page DOM serialization, unrestricted storage traversal, or recursive global-object scan.
 
@@ -238,6 +248,9 @@ A timeout bounds the extension’s wait; it cannot forcibly interrupt arbitrary 
 
 | Scenario | Required behavior |
 | --- | --- |
+| Supported evidence before toolbar invocation | Update the red badge automatically without opening the popup |
+| Runtime loads after the first automatic check | Detect it during the finite retry burst; preserve document identity checks |
+| Manual inspection overlaps an automatic check | Manual inspection supersedes the pending burst; stale writes cannot replace its result |
 | Known active assignment | Return the correct experiment and variant with timestamped runtime evidence |
 | Active ID with holdback | Preserve the assigned ID and show holdback, without implying delivered treatment |
 | Explicit control variation | Preserve the control assignment and distinguish it from holdback |

@@ -15,7 +15,7 @@ export function normalizeReportForExport(input: unknown): ScanReport {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid report.');
   const value = input as Record<string, unknown>;
   if (value.schemaVersion !== 1 || typeof value.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(value.id)) throw new Error('Unsupported report format.');
-  if (typeof value.extensionVersion !== 'string' || !['0.2.0', '0.2.1', '0.2.2'].includes(value.extensionVersion)) throw new Error('Unsupported report version. Existing data has been kept.');
+  if (typeof value.extensionVersion !== 'string' || !['0.2.0', '0.2.1', '0.2.2', '0.2.3'].includes(value.extensionVersion)) throw new Error('Unsupported report version. Existing data has been kept.');
   if (typeof value.origin !== 'string' || value.origin.length > 2048) throw new Error('Invalid origin.');
   const url = new URL(value.origin);
   if (!['http:', 'https:'].includes(url.protocol) || value.origin !== url.origin) throw new Error('Only the website origin may be saved.');

@@ -17,8 +17,11 @@ await build({
 });
 const manifest = JSON.parse(await readFile(path.join(outdir, 'manifest.json'), 'utf8'));
 const required = ['activeTab', 'scripting', 'storage'].sort();
-if (JSON.stringify([...manifest.permissions].sort()) !== JSON.stringify(required) || manifest.host_permissions || manifest.content_scripts) {
-  throw new Error('Manifest permissions differ from the declared click-to-scan scope.');
+const hosts = ['http://*/*', 'https://*/*'].sort();
+if (JSON.stringify([...manifest.permissions].sort()) !== JSON.stringify(required)
+  || JSON.stringify([...(manifest.host_permissions ?? [])].sort()) !== JSON.stringify(hosts)
+  || manifest.optional_permissions?.length || manifest.optional_host_permissions?.length || manifest.content_scripts?.length) {
+  throw new Error('Manifest permissions differ from the declared automatic web-page inspection scope.');
 }
 const packageJson = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
 await writeFile(path.join(outdir, 'BUILD.json'), JSON.stringify({ version: manifest.version, schemaVersion: 1, dependencies: packageJson.dependencies, build: 'Local bundled code. No network runtime dependency.' }, null, 2) + '\n');

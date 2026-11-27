@@ -4,7 +4,7 @@ import { beginBadgeScan, type BadgeScan } from './badge';
 import type { CollectorSnapshot, ProviderCoverage, ScanReport } from './shared/types';
 
 const DEADLINE_MS = 3000;
-const EXTENSION_VERSION = '0.2.2';
+const EXTENSION_VERSION = '0.2.3';
 
 function pageContext() {
   return { url: window.location.href, timeOrigin: performance.timeOrigin };
@@ -57,21 +57,24 @@ function sameContext(snapshot: CollectorSnapshot, context: { url: string; timeOr
   return snapshot.context.url === context.url && snapshot.context.timeOrigin === context.timeOrigin;
 }
 
-/** Inspect only the tab that was active when the user invoked the popup. */
-export async function scanCurrentTab(signal?: AbortSignal): Promise<ScanReport> {
+async function inspectTab(
+  resolveTab: () => Promise<chrome.tabs.Tab | undefined>,
+  signal?: AbortSignal,
+  badgeForTab?: (tabId: number) => BadgeScan,
+  initialBadge?: BadgeScan,
+): Promise<ScanReport> {
   const startedAt = new Date().toISOString();
   const deadline = performance.now() + DEADLINE_MS;
   let origin = '';
   let best: CollectorSnapshot | null = null;
   let completedContextCheck = false;
-  let badge: BadgeScan | undefined;
+  let badge = initialBadge;
   let badgeFinished = false;
   try {
     checkAbort(signal);
-    const tabs = await bounded(chrome.tabs.query({ active: true, currentWindow: true }), deadline, signal);
-    const tab = tabs[0];
-    if (!tab?.id) return unavailable('', startedAt, 'Open a website and click the extension icon to inspect it.');
-    badge = beginBadgeScan(tab.id, signal);
+    const tab = await bounded(resolveTab(), deadline, signal);
+    if (typeof tab?.id !== 'number' || !Number.isSafeInteger(tab.id) || tab.id < 0) return unavailable('', startedAt, 'Open a website and click the extension icon to inspect it.');
+    badge ??= badgeForTab?.(tab.id);
     if (!tab.url) return unavailable('', startedAt, 'Open a website and click the extension icon to inspect it.');
     const initialUrl = new URL(tab.url);
     if (!['http:', 'https:'].includes(initialUrl.protocol)) {
@@ -145,7 +148,7 @@ export async function scanCurrentTab(signal?: AbortSignal): Promise<ScanReport> 
       warnings: [...new Set(best.warnings)], coverage: { frameScope: 'top-level', snapshot: true, truncated: best.truncated },
     };
     badgeFinished = true;
-    await badge.finish(report.findings.length, Math.max(0, Math.min(100, deadline - performance.now())));
+    await badge?.finish(report.findings.length, Math.max(0, Math.min(100, deadline - performance.now())));
     return report;
   } catch (error) {
     if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw abortError();
@@ -160,4 +163,19 @@ export async function scanCurrentTab(signal?: AbortSignal): Promise<ScanReport> 
   } finally {
     if (!badgeFinished) await badge?.finish(null, 0);
   }
+}
+
+/** Inspect only the tab that was active when the user invoked the popup. */
+export function scanCurrentTab(signal?: AbortSignal): Promise<ScanReport> {
+  return inspectTab(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0], signal, tabId => beginBadgeScan(tabId, signal));
+}
+
+export interface TabScanOptions {
+  signal?: AbortSignal;
+  badge?: BadgeScan;
+}
+
+/** Background scans use an explicit tab; switching focus cannot retarget them. */
+export function scanTab(tabId: number, options: TabScanOptions = {}): Promise<ScanReport> {
+  return inspectTab(() => chrome.tabs.get(tabId), options.signal, undefined, options.badge);
 }
