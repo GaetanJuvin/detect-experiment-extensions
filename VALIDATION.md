@@ -1,5 +1,22 @@
 # Validation record
 
+## Version 0.2.2 alpha
+
+Checked November 26, 2026. This update adds the requested visible red toolbar badge for the latest scan's evidence count.
+
+| Check | Result | Scope |
+| --- | --- | --- |
+| Type checking | Passed | Source and tests |
+| Automated tests | **63 passed, 0 failed, 0 skipped** | 10 badge worker, 18 collector, 15 validator, 12 coordinator, 6 storage, and 2 popup integration tests |
+| Packaged build | Passed | Source rebuilt into committed `dist/`; permissions unchanged |
+| Updated browser smoke suite | Awaiting GitHub Actions | 19 checks, including eight new badge regressions |
+
+The worker tests cover the red background and white text, the `99+` cap, independent tabs, strict popup-only message validation, cancellation, stale scan tokens, navigation during pending Chrome writes, newer scans overtaking older writes, idle worker restart, startup cleanup races, and recovery after rejected Chrome API writes. Coordinator tests verify that completed scans retain their badges after popup closure, rejected document snapshots clear their own token, and aborted scans clear tokens that arrive late.
+
+The packaged browser suite checks the actual `chrome.action` badge state through the extension worker while opening the native action popup. It checks mixed-provider counts, the four stored LegalZoom records despite zero participating experiments, persistence after popup closure, separate tabs, clearing on navigation and refresh, saved-report isolation, SPA route changes, and unavailable pages. These are synthetic fixture checks, not a scan of the user's browser session.
+
+The manifest still requests only `activeTab`, `scripting`, and `storage`. Badge counts and scan tokens are not added to saved reports or persisted separately. Scanning remains user-invoked.
+
 ## Version 0.2.1 alpha
 
 Checked November 26, 2026. This update addresses the reported LegalZoom coverage gap: four visible `test_segment_…` cookies were not recognized by the original three vendor adapters.

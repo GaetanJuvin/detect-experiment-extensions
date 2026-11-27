@@ -1,6 +1,6 @@
 # Experiment Inspector
 
-Version 0.2.1 alpha. A Chrome extension that reads existing experiment assignment evidence from the page you choose to inspect.
+Version 0.2.2 alpha. A Chrome extension that reads existing experiment assignment evidence from the page you choose to inspect.
 
 The package contains a prebuilt extension in `dist/`, TypeScript and React source, the specification, synthetic test pages, and reproducible build and test scripts.
 
@@ -18,7 +18,13 @@ You do not need Node.js or npm to load the prebuilt extension. Chrome 120 or lat
 
 ### Update an existing installation
 
-Download the latest repository ZIP, replace the contents of the **same `dist` folder you originally loaded**, and click **Reload** on Experiment Inspector in `chrome://extensions`. Reopen the popup and check that its badge says **ALPHA 0.2.1**, then refresh the scan. Keeping the same extension folder preserves its local saved reports.
+Download the latest repository ZIP, replace the contents of the **same `dist` folder you originally loaded**, and click **Reload** on Experiment Inspector in `chrome://extensions`. Reopen the popup and check that its version label says **ALPHA 0.2.2**, then refresh the scan. Keeping the same extension folder preserves its local saved reports.
+
+### Red toolbar badge
+
+Pin Experiment Inspector from Chrome's Extensions menu to keep its icon visible. After a scan finds evidence, the toolbar icon shows the number of records in **white on a red badge**. Stored and historical records count too: the LegalZoom four-cookie example produces **4** even though current participation is unverified. The tooltip describes it as evidence from the latest scan; it is not a count of confirmed active experiments. Counts above 99 display as `99+`.
+
+The badge belongs to the scanned tab and stays after the popup closes. It clears when a new scan starts, the tab navigates or reloads, its SPA route changes, or the scan returns no findings or is unavailable. Opening a saved report does not replace the current tab's badge. Scanning remains user-invoked; opening or navigating a page does not automatically inspect it.
 
 ## Supported sources
 

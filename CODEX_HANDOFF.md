@@ -1,6 +1,6 @@
 # Continue Experiment Inspector
 
-The user requested a multi-provider Chrome extension based on `SPEC.md`, with experiment detection first and price comparison later. Version 0.2.1 alpha adds LegalZoom site-cookie evidence after a user screenshot exposed the initial vendor-only coverage gap.
+The user requested a multi-provider Chrome extension based on `SPEC.md`, with experiment detection first and price comparison later. Version 0.2.1 added LegalZoom site-cookie evidence; version 0.2.2 adds a red per-tab toolbar count for the latest completed scan.
 
 ## First steps
 
@@ -24,6 +24,7 @@ Read `README.md`, `SPEC.md`, and `VALIDATION.md`. Install locked dependencies wi
 - Save and export only the explicit report schema. Keep page URLs and browser document identifiers transient.
 - Keep synthetic fixtures separate from production behavior. Never substitute sample data for a failed scan.
 - Keep source and prebuilt output in sync with `npm run build`.
+- The toolbar badge counts evidence records, including stored/historical evidence, not confirmed active participation. Keep it scoped to the scan's original tab, reject late/superseded scan tokens, and clear it on navigation. Saved-report views must not replace it. Badge messages contain only tab IDs, transient tokens, and counts; they do not add automatic scanning or persistent report storage.
 
 ## Current environment history
 

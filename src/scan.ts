@@ -1,9 +1,10 @@
 import { collectPageSnapshot } from './collector';
 import { validateSnapshot } from './validate';
+import { beginBadgeScan, type BadgeScan } from './badge';
 import type { CollectorSnapshot, ProviderCoverage, ScanReport } from './shared/types';
 
 const DEADLINE_MS = 3000;
-const EXTENSION_VERSION = '0.2.1';
+const EXTENSION_VERSION = '0.2.2';
 
 function pageContext() {
   return { url: window.location.href, timeOrigin: performance.timeOrigin };
@@ -63,11 +64,15 @@ export async function scanCurrentTab(signal?: AbortSignal): Promise<ScanReport> 
   let origin = '';
   let best: CollectorSnapshot | null = null;
   let completedContextCheck = false;
+  let badge: BadgeScan | undefined;
+  let badgeFinished = false;
   try {
     checkAbort(signal);
     const tabs = await bounded(chrome.tabs.query({ active: true, currentWindow: true }), deadline, signal);
     const tab = tabs[0];
-    if (!tab?.id || !tab.url) return unavailable('', startedAt, 'Open a website and click the extension icon to inspect it.');
+    if (!tab?.id) return unavailable('', startedAt, 'Open a website and click the extension icon to inspect it.');
+    badge = beginBadgeScan(tab.id, signal);
+    if (!tab.url) return unavailable('', startedAt, 'Open a website and click the extension icon to inspect it.');
     const initialUrl = new URL(tab.url);
     if (!['http:', 'https:'].includes(initialUrl.protocol)) {
       return unavailable('', startedAt, 'Chrome does not allow inspection of this page. Open a regular website, then click the extension icon.');
@@ -133,12 +138,15 @@ export async function scanCurrentTab(signal?: AbortSignal): Promise<ScanReport> 
     checkAbort(signal);
     if (!best) return unavailable(origin, startedAt, 'The page did not return a readable snapshot.');
     const partial = best.truncated || best.providers.some(p => ['partial', 'error', 'not_ready'].includes(p.availability));
-    return {
+    const report: ScanReport = {
       schemaVersion: 1, id: crypto.randomUUID(), extensionVersion: EXTENSION_VERSION,
       startedAt, finishedAt: new Date().toISOString(), origin,
       status: partial ? 'partial' : 'complete', providers: best.providers, findings: best.findings,
       warnings: [...new Set(best.warnings)], coverage: { frameScope: 'top-level', snapshot: true, truncated: best.truncated },
     };
+    badgeFinished = true;
+    await badge.finish(report.findings.length, Math.max(0, Math.min(100, deadline - performance.now())));
+    return report;
   } catch (error) {
     if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw abortError();
     // Never expose browser exception text, which may include full URLs or page data.
@@ -149,5 +157,7 @@ export async function scanCurrentTab(signal?: AbortSignal): Promise<ScanReport> 
     // Without the final identity check even a partial snapshot could belong to a previous route.
     if (!completedContextCheck) return unavailable(origin, startedAt, reason);
     return unavailable(origin, startedAt, reason);
+  } finally {
+    if (!badgeFinished) await badge?.finish(null, 0);
   }
 }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { scanCurrentTab } from '../src/scan';
 import type { CollectorSnapshot } from '../src/shared/types';
 import { fixtureUrl, snapshotFixture } from './report-fixture';
+import { BADGE_CHANNEL } from '../src/badge';
 
 function scanMock(options: { restricted?: boolean; finalRoute?: string; collectorDocument?: string; injectionError?: boolean; snapshots?: CollectorSnapshot[] } = {}) {
   let calls = 0;
@@ -141,4 +142,58 @@ test('a later successful empty read supersedes earlier retained assignments', as
   assert.deepEqual(report.findings, []);
   assert.equal(report.providers.find(p => p.provider === 'optimizely')!.availability, 'ready');
   assert.deepEqual(report.warnings, []);
+});
+
+test('a completed scan publishes only its tab and evidence count and survives popup cancellation', async () => {
+  const calls = scanMock();
+  const messages: any[] = [];
+  chrome.runtime = { sendMessage: async (message: any) => {
+    messages.push(structuredClone(message));
+    if (message.operation === 'begin') return { token: 'scan-badge-token' };
+    assert.equal(calls.length, 3, 'Publish only after the final page identity check.');
+    return { ok: true };
+  } } as typeof chrome.runtime;
+  const controller = new AbortController();
+  const report = await scanCurrentTab(controller.signal);
+  assert.deepEqual(messages, [
+    { channel: BADGE_CHANNEL, operation: 'begin', tabId: 42 },
+    { channel: BADGE_CHANNEL, operation: 'finish', tabId: 42, token: 'scan-badge-token', count: report.findings.length },
+  ]);
+  controller.abort();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(messages.length, 2, 'Closing a completed popup must keep its badge.');
+  assert.doesNotMatch(JSON.stringify(messages), /example\.test|private|campaignId|variantId/);
+});
+
+test('a rejected document snapshot cancels only its own badge token', async () => {
+  scanMock({ finalRoute: 'https://example.test/changed' });
+  const messages: any[] = [];
+  chrome.runtime = { sendMessage: async (message: any) => {
+    messages.push(message);
+    return message.operation === 'begin' ? { token: 'changed-page-token' } : { ok: true };
+  } } as typeof chrome.runtime;
+  assert.equal((await scanCurrentTab()).status, 'unavailable');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(messages[1], { channel: BADGE_CHANNEL, operation: 'finish', tabId: 42, token: 'changed-page-token', count: null });
+});
+
+test('an aborted scan cancels a badge token that arrives after cancellation', async () => {
+  scanMock();
+  const controller = new AbortController();
+  const messages: any[] = [];
+  let resolveBegin!: (value: { token: string }) => void;
+  const response = new Promise<{ token: string }>(resolve => { resolveBegin = resolve; });
+  chrome.runtime = { sendMessage: async (message: any) => {
+    messages.push(message);
+    return message.operation === 'begin' ? response : { ok: true };
+  } } as typeof chrome.runtime;
+  const original = chrome.scripting.executeScript;
+  chrome.scripting.executeScript = (async (details: any) => {
+    if (details.func.name === 'collectPageSnapshot') controller.abort();
+    return original(details);
+  }) as typeof chrome.scripting.executeScript;
+  await assert.rejects(scanCurrentTab(controller.signal), { name: 'AbortError' });
+  resolveBegin({ token: 'late-begin-token' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(messages[1], { channel: BADGE_CHANNEL, operation: 'finish', tabId: 42, token: 'late-begin-token', count: null });
 });

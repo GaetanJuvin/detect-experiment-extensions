@@ -6,6 +6,14 @@ Build a Chrome extension that detects website experimentation across multiple pr
 
 The first release is a user-invoked snapshot inspector with a provider-neutral core. Platform recognition, assignment extraction, and evidence of application are separate capabilities. The implementation choices and acceptance criteria below define the proposed build.
 
+## Implementation addendum: 0.2.2 alpha
+
+The toolbar icon displays a white evidence-record count on a red badge after a completed scan. The count includes stored and historical records; it does not imply confirmed active participation. Zero findings leave the badge blank, and counts above 99 display as `99+`. The tooltip identifies the count as evidence from the latest scan.
+
+Badge state belongs to the inspected tab and persists after the popup closes. Starting a scan clears the previous count. Navigation, reloads, SPA route changes, cancelled scans, and unavailable scans clear stale results. Viewing a saved report does not change the current tab's badge. Token-bound worker messages and serialized per-tab writes prevent delayed or superseded scans from restoring an old count.
+
+Scanning remains user-invoked. Badge messages carry only a transient tab ID, scan token, and bounded count. They add no permissions, background collection, or automatic report persistence. Reports from versions 0.2.0 and 0.2.1 remain readable with their original version and coverage.
+
 ## Implementation addendum: 0.2.1 alpha
 
 A user-reported LegalZoom page showed `test_segment_exp-…` and `test_segment_experiment-…` cookies with `Control` and URL-encoded `Variation 1` labels, while the initial vendor-only inspector returned no findings. Version 0.2.1 adds a site-specific cookie adapter scoped to `legalzoom.com` and its subdomains.

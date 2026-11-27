@@ -191,7 +191,45 @@ async function main() {
     return worker.evaluate(async key => (await chrome.storage.local.get(key))[key] || [], storageKey);
   }
 
-  async function openAction() {
+  async function activeTabId() {
+    return worker.evaluate(async () => {
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (typeof tab?.id !== 'number') throw new Error('No active fixture tab');
+      return tab.id;
+    });
+  }
+
+  async function readBadge(tabId) {
+    // Reading action state through the worker does not focus the page or dismiss
+    // its native popup. Keep the original tab ID across navigation and tab switches.
+    return worker.evaluate(async tabId => {
+      const [text, background, foreground, title] = await Promise.all([
+        chrome.action.getBadgeText({ tabId }),
+        chrome.action.getBadgeBackgroundColor({ tabId }),
+        chrome.action.getBadgeTextColor({ tabId }),
+        chrome.action.getTitle({ tabId }),
+      ]);
+      return { text, background, foreground, title };
+    }, tabId);
+  }
+
+  async function waitForBadge(tabId, count) {
+    const expectedText = count === 0 ? '' : count > 99 ? '99+' : String(count);
+    const expectedTitle = count === 0 ? manifest.action.default_title
+      : `Experiment Inspector: ${count} evidence ${count === 1 ? 'record' : 'records'} in the latest scan (includes stored or historical evidence).`;
+    const deadline = Date.now() + 5000;
+    let observed;
+    do {
+      observed = await readBadge(tabId);
+      if (observed.text === expectedText && observed.title === expectedTitle
+        && (count === 0 || (JSON.stringify(observed.background) === '[217,48,37,255]'
+          && JSON.stringify(observed.foreground) === '[255,255,255,255]'))) return observed;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    } while (Date.now() < deadline);
+    assert.fail(`Badge did not reach count ${count}: ${JSON.stringify(observed)}`);
+  }
+
+  async function openAction({ unavailable = false } = {}) {
     await page.bringToFront();
     const { targetInfos } = await cdp.send('Target.getTargets', { filter: [{ type: 'tab', exclude: false }] });
     const target = targetInfos.find(info => info.url === page.url())
@@ -204,13 +242,20 @@ async function main() {
     }).then(popup => ({ popup }), error => ({ error }));
     try {
       await cdp.send('Extensions.triggerAction', { id: extensionId, targetId: target.targetId });
-      const permission = await permissionProbe(false);
-      assert.equal(permission.granted, true, 'The native action did not grant activeTab access');
+      if (!unavailable) {
+        const permission = await permissionProbe(false);
+        assert.equal(permission.granted, true, 'The native action did not grant activeTab access');
+      }
       const result = await popupPromise;
       if (result.error) throw result.error;
       const popup = result.popup;
       await popup.waitForURL(`chrome-extension://${extensionId}/**`);
       await popup.getByTestId('export-report').waitFor({ state: 'visible' });
+      if (unavailable) {
+        await popup.waitForFunction(() => document.querySelector('[data-testid="scan-status"]')?.getAttribute('data-state') === 'unavailable');
+        assert.equal(await popup.getByTestId('export-report').isEnabled(), false);
+        return popup;
+      }
       await popup.getByTestId('export-report').isEnabled().then(async enabled => {
         if (!enabled) await popup.waitForFunction(() => {
           const button = document.querySelector('[data-testid="export-report"]');
@@ -261,6 +306,7 @@ async function main() {
   const before = await permissionProbe();
   assert.equal(before.granted, false, 'Injection unexpectedly succeeded before a real action');
   assert.match(before.error, /cannot access|permission|not been invoked/i);
+  const fixtureTabId = await activeTabId();
   pass('activeTab denies injection before toolbar action');
   let popup = await openAction();
   const mixed = await exportFrom(popup);
@@ -295,6 +341,8 @@ async function main() {
   assert.deepEqual(fixtureState.sideEffects, { activation: 0, tracking: 0, callbacks: 0 });
   pass('native popup scans mixed synthetic providers and preserves independent status');
   pass('normalized JSON excludes fixture secrets and private page context');
+  await waitForBadge(fixtureTabId, mixed.findings.length);
+  pass('red toolbar badge counts every evidence record with white text and an explanatory title');
 
   stage = 'explicit-save-export-delete';
   assert.equal((await savedReports()).length, 0, 'A scan must not save automatically');
@@ -316,6 +364,19 @@ async function main() {
   pass('explicit save, saved JSON roundtrip, and deletion');
   await popup.close();
   assert.equal((await permissionProbe()).granted, true, 'Action did not grant access to the fixture tab');
+  await waitForBadge(fixtureTabId, mixed.findings.length);
+
+  stage = 'badge-retention-and-tab-isolation';
+  const anotherTab = await context.newPage();
+  await anotherTab.goto(`${otherOrigin}/empty.html`);
+  await anotherTab.bringToFront();
+  const otherTabId = await activeTabId();
+  assert.notEqual(otherTabId, fixtureTabId);
+  await waitForBadge(otherTabId, 0);
+  await waitForBadge(fixtureTabId, mixed.findings.length);
+  await anotherTab.close();
+  await page.bringToFront();
+  pass('badge survives popup closure and remains isolated to the inspected tab');
 
   stage = 'cross-origin-revocation-and-empty';
   await context.clearCookies();
@@ -323,6 +384,7 @@ async function main() {
   const revoked = await permissionProbe();
   assert.equal(revoked.granted, false, 'Cross-origin navigation did not revoke activeTab');
   assert.match(revoked.error, /cannot access|permission|not been invoked/i);
+  await waitForBadge(fixtureTabId, 0);
   pass('activeTab revoked after cross-origin navigation');
   popup = await openAction();
   const empty = await exportFrom(popup);
@@ -332,6 +394,8 @@ async function main() {
   await popup.getByRole('heading', { name: 'No supported experiment evidence found', exact: true }).waitFor();
   assertPrivateFieldsExcluded(empty, otherOrigin);
   pass('empty fixture reports limited coverage without inventing experiments');
+  await waitForBadge(fixtureTabId, 0);
+  pass('cross-origin navigation clears the previous badge and an empty scan leaves it blank');
   await popup.close();
 
   stage = 'malformed-fixture';
@@ -382,7 +446,9 @@ async function main() {
   assert.equal((await popup.getByTestId('participating-count').textContent()).trim(), '0');
   assert.equal((await popup.getByTestId('stored-record-count').textContent()).trim(), '4');
   assert.equal((await popup.getByTestId('source-count').textContent()).trim(), '1');
+  await waitForBadge(fixtureTabId, 4);
   pass('LegalZoom cookie-format fixture shows four stored labels without current participation');
+  pass('four stored LegalZoom records produce badge 4 despite zero active participation');
 
   stage = 'legalzoom-save-export-and-cookie-integrity';
   assert.equal((await savedReports()).length, 0, 'A domain-specific scan must not be saved automatically');
@@ -402,6 +468,50 @@ async function main() {
     'Inspection and local reports must not change the inspected page cookies');
   assert.equal(await page.evaluate(() => localStorage.getItem('synthetic-unrelated-value')), 'SYNTHETIC_LEGALZOOM_STORAGE_SECRET_NEVER_EXPORT');
   pass('LegalZoom stored evidence survives save/export/delete without altering page storage');
+
+  stage = 'badge-refresh-and-saved-report-isolation';
+  await popup.getByRole('button', { name: 'Current scan', exact: true }).click();
+  await popup.getByTestId('save-report').click();
+  await popup.getByText('Snapshot saved on this device.', { exact: true }).waitFor();
+  assert.equal((await savedReports())[0].report.findings.length, 4);
+  // Deliberately change only this synthetic page. A not-ready runtime keeps the
+  // scan in its bounded retry window so clearing at scan start is observable.
+  await page.evaluate(() => {
+    document.cookie = 'test_segment_exp-offer-copy=; Max-Age=0; Path=/; SameSite=Lax';
+    window.optimizely = {};
+  });
+  await popup.getByRole('button', { name: 'Refresh page inspection', exact: true }).click();
+  await waitForBadge(fixtureTabId, 0);
+  await waitForBadge(fixtureTabId, 3);
+  await popup.waitForFunction(() => document.querySelector('[data-testid="stored-record-count"]')?.textContent === '3');
+  pass('refresh clears the old count before publishing the new scan result');
+  await popup.getByTestId('saved-tab').click();
+  await popup.getByTestId('view-saved-report').click();
+  assert.equal((await popup.getByTestId('stored-record-count').textContent()).trim(), '4');
+  await waitForBadge(fixtureTabId, 3);
+  await popup.getByTestId('delete-saved-report').click();
+  await popup.getByRole('heading', { name: 'No saved snapshots yet', exact: true }).waitFor();
+  pass('viewing a saved four-record snapshot does not replace the current three-record badge');
+  await popup.close();
+
+  stage = 'badge-spa-navigation';
+  await waitForBadge(fixtureTabId, 3);
+  await page.evaluate(() => {
+    delete window.optimizely;
+    history.pushState({}, '', '?route=after-scan');
+  });
+  await waitForBadge(fixtureTabId, 0);
+  // A new automatic scan would immediately rediscover the three stored cookies.
+  await new Promise(resolve => setTimeout(resolve, 500));
+  assert.equal((await readBadge(fixtureTabId)).text, '');
+  pass('SPA route changes clear stale badges without automatically rescanning');
+
+  stage = 'badge-unavailable-page';
+  await page.goto('about:blank');
+  popup = await openAction({ unavailable: true });
+  await waitForBadge(fixtureTabId, 0);
+  pass('an unavailable browser-page scan keeps the toolbar badge blank');
+  await popup.close();
 
   assert.equal(unexpectedRequests.size, 0, `Unexpected network origins: ${[...unexpectedRequests].join(', ')}`);
   assert.equal((await savedReports()).length, 0, 'Later scans must not recreate deleted reports');
