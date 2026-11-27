@@ -1,6 +1,6 @@
 # Continue Experiment Inspector
 
-The user requested a multi-provider Chrome extension based on `SPEC.md`, with experiment detection first and price comparison later. Version 0.2.0 alpha is implemented in this project.
+The user requested a multi-provider Chrome extension based on `SPEC.md`, with experiment detection first and price comparison later. Version 0.2.1 alpha adds LegalZoom site-cookie evidence after a user screenshot exposed the initial vendor-only coverage gap.
 
 ## First steps
 
@@ -8,7 +8,7 @@ Read `README.md`, `SPEC.md`, and `VALIDATION.md`. Install locked dependencies wi
 
 ## Next validation work
 
-1. Keep `npm run test:browser` passing when modifying the implementation. It passed all nine checks in GitHub Actions on Chrome 159.0.8154.6; see the run linked in `VALIDATION.md`. Local execution requires an environment that permits Chromium's local IPC sockets.
+1. Keep `npm run test:browser` passing when modifying the implementation. See `VALIDATION.md` for observed results and the corresponding GitHub Actions run. Local execution requires an environment that permits Chromium's local IPC sockets.
 2. Load the prebuilt `dist/` folder in desktop Chrome and review the popup at normal and compact widths, keyboard navigation, evidence expansion, empty/partial states, refresh, save, export, and deletion.
 3. Validate read-only behavior against controlled live Optimizely Web, AB Tasty, and VWO/Wingify deployments. Record vendor/runtime configurations and exact evidence semantics. Do not use production customer data as fixture content.
 4. Add additional platform adapters only when the evidence contract and passive read path are verified. SDK presence or a flag value does not establish experiment participation.
@@ -19,6 +19,7 @@ Read `README.md`, `SPEC.md`, and `VALIDATION.md`. Install locked dependencies wi
 - Keep `collectPageSnapshot` self-contained after bundling; Chrome serializes it for execution in another JavaScript world.
 - Preserve independent assignment, activity, holdback, exclusion, application, and exposure fields. Preserve unknowns and conflicting records.
 - VWO cookie records remain stored evidence. AB Tasty results and historical execution records do not automatically establish current-page membership.
+- LegalZoom `test_segment_exp-…` and `test_segment_experiment-…` records are scoped to `legalzoom.com` and its subdomains. Keep decoded `Control`/`Variation N` as a label, not an invented numeric variant ID. Preserve stored status and unknown current participation and vendor. Keep old three-source 0.2.0 saved reports readable with their original version and coverage.
 - Observation must not assign, activate, evaluate a previously unused flag, grant consent, force a variation, or emit exposure/conversion events.
 - Save and export only the explicit report schema. Keep page URLs and browser document identifiers transient.
 - Keep synthetic fixtures separate from production behavior. Never substitute sample data for a failed scan.

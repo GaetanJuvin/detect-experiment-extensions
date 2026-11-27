@@ -30,6 +30,7 @@ const PROVIDERS: Record<ProviderId, { label: string; symbol: string }> = {
   optimizely: { label: 'Optimizely', symbol: 'O' },
   abtasty: { label: 'AB Tasty', symbol: 'AB' },
   vwo: { label: 'VWO / Wingify', symbol: 'V' },
+  legalzoom: { label: 'LegalZoom site cookies', symbol: 'LZ' },
 };
 const KINDS: Record<Finding['kind'], string> = {
   experiment: 'Experiment', feature_flag: 'Feature flag', personalization: 'Personalization', unknown: 'Campaign type unknown',
@@ -94,14 +95,18 @@ function ProviderSymbol({ provider }: { provider: ProviderId }) {
 export function FindingCard({ finding }: { finding: Finding }) {
   const badge = status(finding);
   const historical = isHistorical(finding);
+  const siteCookie = finding.provider === 'legalzoom';
+  const title = siteCookie
+    ? readable((finding.name || finding.campaignId).replace(/^(?:exp|experiment)-/, ''))
+    : finding.name || `Campaign ${finding.campaignId}`;
   const limitations = [...new Set(finding.limitations)];
   return <article className="finding-card" data-testid="finding-card" data-provider={finding.provider} data-campaign-id={finding.campaignId} data-status={finding.status} data-kind={finding.kind}>
     <div className="finding-topline">
       <div className="provider-label"><ProviderSymbol provider={finding.provider} /><span>{PROVIDERS[finding.provider].label}</span></div>
       <span className={`status-badge tone-${badge.tone}`}><span className="status-dot" />{badge.text}</span>
     </div>
-    <div className="finding-title-row"><h3>{finding.name || `Campaign ${finding.campaignId}`}</h3><span className="kind-label">{KINDS[finding.kind]}</span></div>
-    <div className="campaign-id">{!finding.name && <span>Name unavailable <span aria-hidden="true">·</span> </span>}ID <code>{finding.campaignId}</code></div>
+    <div className="finding-title-row"><h3>{title}</h3><span className="kind-label">{KINDS[finding.kind]}</span></div>
+    <div className="campaign-id">{!finding.name && !siteCookie && <span>Name unavailable <span aria-hidden="true">·</span> </span>}{siteCookie ? 'Cookie campaign' : 'ID'} <code>{finding.campaignId}</code></div>
     <div className="variant-box">
       <span className="eyebrow">{historical ? 'Stored variant' : 'Assigned variant'}</span>
       <div className="variant-value"><span>{finding.variantName || (finding.variantId !== null ? 'Name unavailable' : 'Not reported')}</span>{finding.variantId !== null && <code>{finding.variantId}</code>}</div>
@@ -124,7 +129,7 @@ export function FindingCard({ finding }: { finding: Finding }) {
           {evidence.limitations.length > 0 && <ul className="limitation-list">{[...new Set(evidence.limitations)].map((text) => <li key={text}>{text}</li>)}</ul>}
         </div>)}
         {limitations.length > 0 && <div className="finding-limitations"><Icon name="alert" /><ul>{limitations.map((text) => <li key={text}>{text}</li>)}</ul></div>}
-        <p className="evidence-note">Provider reports describe the available evidence. They do not prove that a change was visible.</p>
+        <p className="evidence-note">{siteCookie ? 'Site cookies preserve a stored label. The underlying experimentation platform and current participation remain unverified.' : 'Provider reports describe the available evidence. They do not prove that a change was visible.'}</p>
       </div>
     </details>
   </article>;
@@ -135,7 +140,7 @@ function Coverage({ report }: { report: ScanReport }) {
   return <details className="coverage-panel" data-testid="coverage-panel">
     <summary><span className="coverage-summary-label"><Icon name="inspect" /><span>Scan coverage</span></span><span className="coverage-summary-value">{detected} of {report.providers.length} detected<Icon name="chevron" className="disclosure-chevron" /></span></summary>
     <div className="coverage-body">
-      <p className="coverage-intro">Top-level page only. Each provider has its own supported evidence.</p>
+      <p className="coverage-intro">Top-level page only. Each source has its own supported evidence.</p>
       {report.providers.map((provider) => <div className="coverage-provider" key={provider.provider}>
         <div className="coverage-provider-heading"><span className="provider-label"><ProviderSymbol provider={provider.provider} />{provider.label}</span><span className={`coverage-state ${provider.availability === 'error' || provider.availability === 'partial' ? 'warning-text' : ''}`}>{AVAILABILITY[provider.availability]}</span></div>
         {provider.capabilities.length > 0 && <p className="capabilities">{provider.capabilities.map(readable).join(' · ')}</p>}
@@ -166,12 +171,12 @@ function EmptyResults({ report }: { report: ScanReport }) {
   return <div className="empty-state">
     <span className={`empty-symbol ${unavailable ? 'empty-warning' : ''}`}><Icon name={unavailable ? 'alert' : 'inspect'} /></span>
     <h2>{unavailable ? 'Inspection unavailable' : 'No supported experiment evidence found'}</h2>
-    <p>{unavailable ? 'This scan could not inspect the page. Check the details below, or try opening the extension on a regular website.' : 'No supported assignment records were available in this scan. Review coverage below to see what was checked.'}</p>
+    <p>{unavailable ? 'This scan could not inspect the page. Check the details below, or try opening the extension on a regular website.' : 'No assignments matched the supported runtime or cookie formats. Review coverage below; other site-specific formats may be unrecognized.'}</p>
   </div>;
 }
 
 function LoadingState() {
-  return <div className="loading-state" role="status" aria-live="polite"><div className="scan-visual"><div className="scan-visual-ring" /><Icon name="inspect" /></div><h2>Reading the page</h2><p>Checking three providers for existing evidence.</p><div className="loading-providers"><span>Optimizely</span><span>AB Tasty</span><span>VWO</span></div></div>;
+  return <div className="loading-state" role="status" aria-live="polite"><div className="scan-visual"><div className="scan-visual-ring" /><Icon name="inspect" /></div><h2>Reading the page</h2><p>Checking supported runtimes and site cookies.</p><div className="loading-providers"><span>Optimizely</span><span>AB Tasty</span><span>VWO</span><span>Site cookies</span></div></div>;
 }
 
 export function ReportView({ report, saved, refreshing }: { report: ScanReport; saved: SavedReport | null; refreshing: boolean }) {
@@ -185,9 +190,9 @@ export function ReportView({ report, saved, refreshing }: { report: ScanReport; 
       <div className="site-heading"><span className="site-symbol"><Icon name="globe" /></span><div><span className="eyebrow">{saved ? 'Saved website' : 'Inspected website'}</span><h2 title={report.origin}>{hostname(report.origin)}</h2></div><span data-testid="scan-status" data-state={report.status} className={`scan-status ${report.status === 'complete' ? 'scan-complete' : 'scan-partial'}`}><span />{report.status === 'complete' ? 'Complete' : report.status === 'partial' ? 'Partial' : 'Unavailable'}</span></div>
       <div className="snapshot-meta"><Icon name="clock" /><time dateTime={report.finishedAt}>Snapshot {dateLabel(report.finishedAt, Boolean(saved))}</time><span aria-hidden="true">·</span><span>Top-level page</span></div>
       {report.status !== 'unavailable' && <div className="metric-grid">
-        <div><strong>{participating}</strong><span>Participating</span><small>experiments reported</small></div>
-        <div><strong>{stored}</strong><span>Stored records</span><small>activity unverified</small></div>
-        <div><strong>{detected}</strong><span>Platforms</span><small>detected in this scan</small></div>
+        <div><strong data-testid="participating-count">{participating}</strong><span>Participating</span><small>experiments reported</small></div>
+        <div><strong data-testid="stored-record-count">{stored}</strong><span>Stored records</span><small>activity unverified</small></div>
+        <div><strong data-testid="source-count">{detected}</strong><span>Sources</span><small>detected in this scan</small></div>
       </div>}
     </section>
     {report.findings.length > 0 ? <Findings report={report} /> : <EmptyResults report={report} />}
@@ -273,7 +278,7 @@ export function App() {
 
   return <div className="app-shell">
     <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{!scanning && view === 'scan' && report ? `Scan ${report.status}. ${report.findings.filter(isParticipating).length} participating experiments reported. ${report.findings.filter(isHistorical).length} stored or historical records.` : ''}</div>
-    <header className="app-header"><span className="brand-symbol"><Icon name="inspect" /></span><div className="brand-text"><h1>Experiment Inspector</h1><p>See the evidence behind the page</p></div><span className="alpha-badge">ALPHA 0.2</span></header>
+    <header className="app-header"><span className="brand-symbol"><Icon name="inspect" /></span><div className="brand-text"><h1>Experiment Inspector</h1><p>See the evidence behind the page</p></div><span className="alpha-badge">ALPHA 0.2.1</span></header>
     <nav className="view-nav" aria-label="Report views"><div className="view-switch"><button className={`view-button ${view === 'scan' ? 'selected' : ''}`} aria-pressed={view === 'scan'} onClick={() => switchView('scan')}><Icon name="inspect" />Current scan</button><button data-testid="saved-tab" className={`view-button ${view === 'saved' ? 'selected' : ''}`} aria-pressed={view === 'saved'} onClick={() => switchView('saved')}><Icon name="folder" />Saved<span className="nav-count">{savedReports.length}</span></button></div><button className="icon-button refresh-button" onClick={() => void runScan()} disabled={scanning} aria-label="Refresh page inspection" title="Read a new snapshot of the active page"><Icon name="refresh" className={scanning ? 'spinning' : ''} /></button></nav>
     <main className="main-content">
       {notice && <div className={`notice notice-${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'}><Icon name={notice.kind === 'error' ? 'alert' : 'check'} /><p>{notice.text}</p><button className="notice-dismiss" aria-label="Dismiss message" onClick={() => setNotice(null)}>×</button></div>}

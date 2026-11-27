@@ -6,6 +6,14 @@ Build a Chrome extension that detects website experimentation across multiple pr
 
 The first release is a user-invoked snapshot inspector with a provider-neutral core. Platform recognition, assignment extraction, and evidence of application are separate capabilities. The implementation choices and acceptance criteria below define the proposed build.
 
+## Implementation addendum: 0.2.1 alpha
+
+A user-reported LegalZoom page showed `test_segment_exp-…` and `test_segment_experiment-…` cookies with `Control` and URL-encoded `Variation 1` labels, while the initial vendor-only inspector returned no findings. Version 0.2.1 adds a site-specific cookie adapter scoped to `legalzoom.com` and its subdomains.
+
+The adapter preserves the bounded campaign slug and a decoded allowlisted variant label. It reports **stored evidence**, leaves current participation and campaign kind unknown, and does not infer an underlying vendor or a numeric variation ID. Unknown cookie values are omitted with partial coverage. Duplicate campaign cookies with different recognized labels remain conflicting. The interface calls the combined vendor/site-adapter count **Sources**.
+
+The report remains schema version 1. Legacy three-provider reports retain their original version, findings, and coverage when opened after the update. New snapshots include the site-cookie adapter's coverage. No permissions or observation side effects are added. The original provider contracts and release gates below remain applicable.
+
 # Product outcome
 
 The primary user question is: “Am I assigned to an experiment on this page, and which variant did I get?” A useful result includes the experiment and variant identifiers, names when available, the time of observation, and whether the available evidence indicates active assignment, holdback, or only a stored association.

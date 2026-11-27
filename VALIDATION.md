@@ -1,6 +1,27 @@
 # Validation record
 
-Version **0.2.0 alpha**, checked November 26, 2026.
+## Version 0.2.1 alpha
+
+Checked November 26, 2026. This update addresses the reported LegalZoom coverage gap: four visible `test_segment_…` cookies were not recognized by the original three vendor adapters.
+
+| Check | Result | Scope |
+| --- | --- | --- |
+| Type checking | Passed | Source and tests |
+| Automated tests | **50 passed, 0 failed, 0 skipped** | 18 collector, 15 validator, 9 coordinator, 6 storage, and 2 popup integration tests |
+| Packaged build | Passed | Source rebuilt into committed `dist/`; permissions unchanged |
+| Updated browser smoke suite | Awaiting this revision's CI run | Eleven checks, including two LegalZoom-format regressions |
+
+The regression uses synthetic campaign names at a LegalZoom-shaped origin. It verifies **four stored records, zero participating experiments, and one source**, with decoded `Control` and `Variation 1` labels and no invented numeric IDs. It covers domain boundaries and lookalikes, unknown and malformed values, duplicate conflicts, private-data exclusion, fair payload budgets, and compatibility with previously saved three-provider reports. Saved reports retain their original extension version and coverage.
+
+The Chrome regression serves the LegalZoom-shaped page entirely from memory and blocks other non-local HTTP(S) requests. It also checks that scanning and saved-report operations leave the fixture's cookies and local storage unchanged. These fixtures do not constitute a live scan of the user's browser session.
+
+LegalZoom's public [ExperimentsTracker script](https://legalzoomcdn.net/growth/_astro/ExperimentsTracker.astro_astro_type_script_index_0_lang._FeLEzTS.js) references experiment names through the `test_segment_` integration key. This corroborates the naming convention without identifying the underlying vendor or establishing current participation. The extension does not invoke the script's analytics functions.
+
+The release remains an alpha. A live rescan on the user's page and the broader visual, vendor-compatibility, and performance checks below remain separate from these synthetic results.
+
+## Version 0.2.0 alpha: historical validation
+
+Checked November 26, 2026.
 
 This is an implemented prototype with passing automated synthetic checks and a successful packaged Chrome run in GitHub Actions. Manual visual review, controlled live-provider validation, and live performance measurements remain release gates in `SPEC.md`.
 

@@ -1,12 +1,13 @@
 import type { CollectorSnapshot, Evidence, Finding, ProviderCoverage, ProviderId } from './shared/types';
 
 const MAX_BYTES = 128 * 1024;
-const PROVIDERS = ['optimizely', 'abtasty', 'vwo'] as const;
+const PROVIDERS = ['optimizely', 'abtasty', 'vwo', 'legalzoom'] as const;
+const LEGACY_PROVIDERS = ['optimizely', 'abtasty', 'vwo'] as const;
 const FIELD_KEYS = new Set([
   'adapterVersion', 'api', 'scope', 'campaignId', 'variantId', 'isActive',
   'isInExperimentHoldback', 'assignment', 'providerStatus', 'type', 'subType',
   'additionalType', 'executionTime', 'routeScope', 'cookieFamily', 'cookieKind', 'exclusion',
-  'isInCampaignHoldback', 'relatedCampaignId', 'experimentId', 'variationId',
+  'isInCampaignHoldback', 'relatedCampaignId', 'experimentId', 'variationId', 'variantName',
 ]);
 
 function fail(message: string): never { throw new Error('Invalid snapshot: ' + message); }
@@ -59,6 +60,18 @@ function identifier(value: unknown, nullable = false): string | null {
   return value;
 }
 
+function campaignIdentifier(value: unknown, provider: ProviderId): string {
+  if (provider !== 'legalzoom') return identifier(value)!;
+  if (typeof value !== 'string' || value.length > 128 || !/^(?:exp|experiment)-[A-Za-z0-9][A-Za-z0-9_-]*$/.test(value)
+    || /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(value)) fail('unsupported site campaign key.');
+  return value;
+}
+
+function siteVariantLabel(value: unknown): string {
+  if (typeof value !== 'string' || !/^(?:Control|Variation (?:0|[1-9][0-9]{0,8}))$/.test(value)) fail('unsupported site variant label.');
+  return value;
+}
+
 function enumeration<T extends string>(value: unknown, choices: readonly T[]): T {
   if (typeof value !== 'string' || !choices.includes(value as T)) fail('unsupported enum value.');
   return value as T;
@@ -97,9 +110,9 @@ function evidence(input: unknown, provider: ProviderId): Evidence {
     else if (typeof raw === 'string') fields[key] = string(raw);
     else fail('evidence fields must be allowed primitives.');
   }
-  if (fields.adapterVersion !== '0.2.0') fail('unsupported adapter version.');
+  if (fields.adapterVersion !== (provider === 'legalzoom' ? '0.2.1' : '0.2.0')) fail('unsupported adapter version.');
   if (!['current', 'historical', 'stored'].includes(String(fields.scope))) fail('evidence scope is missing.');
-  identifier(fields.campaignId);
+  campaignIdentifier(fields.campaignId, provider);
   if (fields.variantId !== undefined) identifier(fields.variantId, true);
   if (fields.assignment !== undefined) enumeration(fields.assignment, ['yes', 'no', 'unknown']);
   if (fields.exclusion !== undefined) enumeration(fields.exclusion, ['yes', 'no', 'unknown']);
@@ -115,6 +128,13 @@ function evidence(input: unknown, provider: ProviderId): Evidence {
   if (provider === 'vwo') {
     if (kind !== 'cookie' || fields.scope !== 'stored' || !['vwo_legacy', 'wingify'].includes(String(fields.cookieFamily)) || !['combi', 'exclude', 'split', 'combi_choose'].includes(String(fields.cookieKind))) fail('unsupported VWO evidence source.');
   }
+  if (provider === 'legalzoom') {
+    const allowed = ['adapterVersion', 'scope', 'campaignId', 'variantId', 'variantName', 'cookieFamily', 'assignment'];
+    if (Object.keys(fields).some(key => !allowed.includes(key))) fail('unsupported site-cookie evidence field.');
+    if (kind !== 'cookie' || fields.scope !== 'stored' || fields.cookieFamily !== 'legalzoom_test_segment'
+      || fields.variantId !== null || fields.assignment !== 'yes') fail('unsupported LegalZoom evidence source.');
+    siteVariantLabel(fields.variantName);
+  } else if (fields.variantName !== undefined) fail('unsupported variant-label evidence field.');
   return {
     id: evidenceId,
     source: kind,
@@ -136,7 +156,7 @@ function finding(input: unknown): Finding {
     product: string(valueAt(source, 'product')),
     projectId: identifier(valueAt(source, 'projectId'), true),
     kind: enumeration(valueAt(source, 'kind'), ['experiment', 'feature_flag', 'personalization', 'unknown'] as const),
-    campaignId: identifier(valueAt(source, 'campaignId'))!,
+    campaignId: campaignIdentifier(valueAt(source, 'campaignId'), provider),
     name: nullableString(valueAt(source, 'name')),
     variantId: identifier(valueAt(source, 'variantId'), true),
     variantName: nullableString(valueAt(source, 'variantName')),
@@ -163,6 +183,15 @@ function finding(input: unknown): Finding {
   if (result.status === 'stored' && (result.activity !== 'unknown' || result.evidence.some(item => item.fields.scope !== 'stored'))) fail('stored evidence cannot establish current activity.');
   if (provider !== 'optimizely' && result.holdback !== 'unknown') fail('unsupported holdback claim.');
   if (provider === 'vwo' && (result.kind !== 'unknown' || result.activity !== 'unknown' || result.application !== 'unknown' || !['stored', 'conflicting'].includes(result.status))) fail('VWO cookie evidence cannot support current participation claims.');
+  if (provider === 'legalzoom') {
+    if (result.product !== 'LegalZoom site cookies' || result.projectId !== null || result.name !== result.campaignId
+      || !new RegExp('^legalzoom:document:' + result.campaignId + ':stored:\\d+$').test(result.id)) fail('site-cookie finding identity is invalid.');
+    if (result.kind !== 'unknown' || result.variantId !== null || result.activity !== 'unknown' || result.exclusion !== 'unknown'
+      || result.holdback !== 'unknown' || result.application !== 'unknown' || !['stored', 'conflicting'].includes(result.status)) fail('site cookies cannot support runtime or numeric variant claims.');
+    const variants = new Set(result.evidence.map(item => siteVariantLabel(item.fields.variantName)));
+    if (result.status === 'stored' && (variants.size !== 1 || result.variantName !== [...variants][0] || result.providerStatus !== 'stored_evidence')) fail('stored site variant label does not match its evidence.');
+    if (result.status === 'conflicting' && (variants.size < 2 || result.variantName !== null || result.providerStatus !== 'conflicting_stored_evidence')) fail('site-cookie conflict requires distinct stored labels.');
+  }
   return result;
 }
 
@@ -198,16 +227,22 @@ export function validateSnapshot(input: unknown): CollectorSnapshot {
       finishedAt: timestamp(valueAt(source, 'finishedAt')),
       origin,
       context: { url, timeOrigin: number(valueAt(context, 'timeOrigin')) },
-      providers: array(valueAt(source, 'providers'), 3).map(provider),
+      providers: array(valueAt(source, 'providers'), 4).map(provider),
       findings: array(valueAt(source, 'findings'), 100).map(finding),
       warnings: strings(valueAt(source, 'warnings')),
       truncated: boolean(valueAt(source, 'truncated')),
     };
     if (Date.parse(result.finishedAt) < Date.parse(result.startedAt)) fail('observation times are reversed.');
-    if (result.providers.length !== 3 || new Set(result.providers.map(item => item.provider)).size !== 3) fail('provider coverage must be complete and unique.');
+    const coverageIds = new Set(result.providers.map(item => item.provider));
+    if (![3, 4].includes(result.providers.length) || coverageIds.size !== result.providers.length
+      || !LEGACY_PROVIDERS.every(id => coverageIds.has(id))) fail('provider coverage must be complete and unique.');
+    const isLegalZoom = parsed.hostname === 'legalzoom.com' || parsed.hostname.endsWith('.legalzoom.com');
+    if (!isLegalZoom && result.providers.some(item => item.provider === 'legalzoom' && item.detected)) fail('site-cookie evidence is outside its supported origin.');
     const identities = new Set<string>();
     const evidenceIds = new Set<string>();
     for (const item of result.findings) {
+      if (!coverageIds.has(item.provider)) fail('finding has no matching provider coverage.');
+      if (item.provider === 'legalzoom' && !isLegalZoom) fail('site-cookie evidence is outside its supported origin.');
       if (identities.has(item.id)) fail('duplicate finding identity.');
       identities.add(item.id);
       for (const observation of item.evidence) {

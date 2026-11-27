@@ -35,6 +35,9 @@ const secretMarkers = [
   'SYNTHETIC_OBJECT_SECRET_NEVER_EXPORT',
   'SYNTHETIC_QUERY_SECRET_NEVER_EXPORT',
   'SYNTHETIC_FRAGMENT_SECRET_NEVER_EXPORT',
+  'SYNTHETIC_LEGALZOOM_SESSION_SECRET_NEVER_EXPORT',
+  'SYNTHETIC_LEGALZOOM_VISITOR_SECRET_NEVER_EXPORT',
+  'SYNTHETIC_LEGALZOOM_STORAGE_SECRET_NEVER_EXPORT',
 ];
 
 let stage = 'preflight';
@@ -72,7 +75,7 @@ async function main() {
   pass('production permission boundary');
 
   const fixtures = new Map(await Promise.all(
-    ['mixed.html', 'empty.html', 'malformed.html'].map(async name => [name, await readFile(path.join(fixturePath, name))]),
+    ['mixed.html', 'empty.html', 'malformed.html', 'legalzoom.html'].map(async name => [name, await readFile(path.join(fixturePath, name))]),
   ));
   server = createServer((request, response) => {
     const pathname = new URL(request.url || '/', 'http://127.0.0.1').pathname;
@@ -88,6 +91,14 @@ async function main() {
   const origin = `http://127.0.0.1:${port}`;
   // Different loopback hostname gives a genuinely different origin for revocation.
   const otherOrigin = `http://localhost:${port}`;
+  // This exact URL is fulfilled from memory below. The live website is never fetched.
+  const legalzoomOrigin = 'https://www.legalzoom.com';
+  const legalzoomPath = '/__experiment-inspector-fixture';
+  const isLegalzoomFixture = request => {
+    const url = new URL(request.url());
+    return url.origin === legalzoomOrigin && url.pathname === legalzoomPath
+      && request.method() === 'GET' && request.resourceType() === 'document';
+  };
   temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'experiment-inspector-smoke-'));
 
   stage = 'launch-browser';
@@ -107,9 +118,26 @@ async function main() {
   });
   context.setDefaultTimeout(timeout);
   const unexpectedRequests = new Set();
+  let legalzoomFixtureLoads = 0;
+  // Route before any fixture navigation, so a domain-scoped test cannot accidentally
+  // contact the real site. Only the two local server origins may use the network.
+  await context.route('**/*', async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (isLegalzoomFixture(request)) {
+      legalzoomFixtureLoads++;
+      await route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8',
+        headers: { 'cache-control': 'no-store' }, body: fixtures.get('legalzoom.html') });
+    } else if (!['http:', 'https:'].includes(url.protocol) || [origin, otherOrigin].includes(url.origin)) {
+      await route.continue();
+    } else {
+      unexpectedRequests.add(url.origin);
+      await route.abort('blockedbyclient');
+    }
+  });
   context.on('request', request => {
     const url = new URL(request.url());
-    if (['http:', 'https:'].includes(url.protocol) && ![origin, otherOrigin].includes(url.origin)) {
+    if (['http:', 'https:'].includes(url.protocol) && ![origin, otherOrigin].includes(url.origin) && !isLegalzoomFixture(request)) {
       // Fresh test profile only. Keep origins, never arbitrary request payloads.
       unexpectedRequests.add(url.origin);
     }
@@ -318,6 +346,63 @@ async function main() {
   assert.equal(await page.evaluate(() => window.__fixture.unexpectedExecution), false);
   assertPrivateFieldsExcluded(malformed, origin);
   pass('malformed vendor isolation, safe rendering, and sanitized export');
+  await popup.close();
+
+  stage = 'legalzoom-stored-cookie-fixture';
+  await context.clearCookies();
+  await page.goto(`${legalzoomOrigin}${legalzoomPath}?private=SYNTHETIC_QUERY_SECRET_NEVER_EXPORT#SYNTHETIC_FRAGMENT_SECRET_NEVER_EXPORT`);
+  await page.waitForFunction(() => window.__fixture?.ready === true);
+  assert.equal(legalzoomFixtureLoads, 1, 'Domain-scoped fixture must be served exactly once from memory');
+  assert.equal((await permissionProbe()).granted, false, 'The new fixture origin must require a fresh action');
+  const cookiesBefore = (await context.cookies(legalzoomOrigin)).sort((a, b) => a.name.localeCompare(b.name));
+  popup = await openAction();
+  const legalzoom = await exportFrom(popup);
+  assert.equal(legalzoom.status, 'complete');
+  assertPrivateFieldsExcluded(legalzoom, legalzoomOrigin);
+  const expectedLabels = {
+    'exp-checkout-layout': 'Control',
+    'exp-offer-copy': 'Variation 1',
+    'exp-service-card': 'Variation 1',
+    'experiment-flow-order': 'Variation 1',
+  };
+  assert.equal(legalzoom.findings.length, 4);
+  assert.deepEqual(Object.fromEntries(legalzoom.findings.map(item => [item.campaignId, item.variantName])), expectedLabels);
+  for (const finding of legalzoom.findings) {
+    assert.equal(finding.provider, 'legalzoom');
+    assert.equal(finding.kind, 'unknown');
+    assert.equal(finding.status, 'stored');
+    assert.equal(finding.variantId, null, 'A variation label must not become an invented numeric ID');
+    for (const field of ['activity', 'exclusion', 'holdback', 'application', 'exposure']) assert.equal(finding[field], 'unknown');
+    assert(finding.evidence.every(item => item.source === 'cookie' && item.fields.scope === 'stored'));
+    const card = popup.locator(`[data-testid="finding-card"][data-provider="legalzoom"][data-campaign-id="${finding.campaignId}"]`);
+    assert((await card.textContent()).includes(finding.variantName), 'A stored label with no variation ID must remain visible');
+  }
+  assert.equal(legalzoom.providers.filter(item => item.detected).length, 1);
+  assert.equal(legalzoom.providers.find(item => item.provider === 'legalzoom')?.count, 4);
+  assert.equal((await popup.getByTestId('participating-count').textContent()).trim(), '0');
+  assert.equal((await popup.getByTestId('stored-record-count').textContent()).trim(), '4');
+  assert.equal((await popup.getByTestId('source-count').textContent()).trim(), '1');
+  pass('LegalZoom cookie-format fixture shows four stored labels without current participation');
+
+  stage = 'legalzoom-save-export-and-cookie-integrity';
+  assert.equal((await savedReports()).length, 0, 'A domain-specific scan must not be saved automatically');
+  await popup.getByTestId('save-report').click();
+  await popup.getByTestId('saved-tab').click();
+  await popup.getByTestId('saved-report-card').waitFor();
+  records = await savedReports();
+  assert.equal(records.length, 1);
+  assertPrivateFieldsExcluded(records[0].report, legalzoomOrigin);
+  assert.deepEqual(records[0].report.findings, legalzoom.findings);
+  await popup.getByTestId('view-saved-report').click();
+  assert.deepEqual(await exportFrom(popup), records[0].report);
+  await popup.getByTestId('saved-tab').click();
+  await popup.getByTestId('delete-saved-report').click();
+  await popup.getByTestId('saved-report-card').waitFor({ state: 'detached' });
+  assert.deepEqual((await context.cookies(legalzoomOrigin)).sort((a, b) => a.name.localeCompare(b.name)), cookiesBefore,
+    'Inspection and local reports must not change the inspected page cookies');
+  assert.equal(await page.evaluate(() => localStorage.getItem('synthetic-unrelated-value')), 'SYNTHETIC_LEGALZOOM_STORAGE_SECRET_NEVER_EXPORT');
+  pass('LegalZoom stored evidence survives save/export/delete without altering page storage');
+
   assert.equal(unexpectedRequests.size, 0, `Unexpected network origins: ${[...unexpectedRequests].join(', ')}`);
   assert.equal((await savedReports()).length, 0, 'Later scans must not recreate deleted reports');
   pass('no external page requests or implicit report retention');

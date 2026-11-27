@@ -1,4 +1,4 @@
-export type ProviderId = 'optimizely' | 'abtasty' | 'vwo';
+export type ProviderId = 'optimizely' | 'abtasty' | 'vwo' | 'legalzoom';
 export type FindingKind = 'experiment' | 'feature_flag' | 'personalization' | 'unknown';
 export type TriState = 'yes' | 'no' | 'unknown';
 export type Activity = 'active' | 'inactive' | 'unknown';

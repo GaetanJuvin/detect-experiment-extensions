@@ -10,6 +10,9 @@ export function collectPageSnapshot(): CollectorSnapshot {
   const page = window as unknown as Record<string, unknown>;
   const startUrl = window.location.href;
   if (startUrl.length > 16384) throw new Error('The page address exceeds the supported context limit.');
+  const hostname = new URL(startUrl).hostname;
+  const isLegalZoom = hostname === 'legalzoom.com' || hostname.endsWith('.legalzoom.com');
+  const providerByteBudget = (isLegalZoom ? 24 : 32) * 1024;
   const snapshot: CollectorSnapshot = {
     version: 1,
     startedAt,
@@ -23,9 +26,11 @@ export function collectPageSnapshot(): CollectorSnapshot {
   };
   let evidenceSequence = 0;
   let findingSequence = 0;
-  const providerBytes: Record<ProviderId, number> = { optimizely: 0, abtasty: 0, vwo: 0 };
-  const limits: Record<ProviderId, number> = { optimizely: 34, abtasty: 33, vwo: 33 };
-  const labels: Record<ProviderId, string> = { optimizely: 'Optimizely Web', abtasty: 'AB Tasty', vwo: 'VWO / Wingify' };
+  const providerBytes: Record<ProviderId, number> = { optimizely: 0, abtasty: 0, vwo: 0, legalzoom: 0 };
+  const limits: Record<ProviderId, number> = isLegalZoom
+    ? { optimizely: 25, abtasty: 25, vwo: 25, legalzoom: 25 }
+    : { optimizely: 34, abtasty: 33, vwo: 33, legalzoom: 0 };
+  const labels: Record<ProviderId, string> = { optimizely: 'Optimizely Web', abtasty: 'AB Tasty', vwo: 'VWO / Wingify', legalzoom: 'LegalZoom site cookies' };
   const coverage = (provider: ProviderId, capabilities: string[]): ProviderCoverage => ({
     provider, label: labels[provider], detected: false, availability: 'not_detected', capabilities,
     limitations: [], errors: [], count: 0,
@@ -33,7 +38,8 @@ export function collectPageSnapshot(): CollectorSnapshot {
   const optCoverage = coverage('optimizely', ['Platform recognition', 'Current runtime assignments', 'Experiment holdback', 'Historical variation map']);
   const abCoverage = coverage('abtasty', ['Platform recognition', 'Current campaign status', 'Existing execution records']);
   const vwoCoverage = coverage('vwo', ['Platform recognition', 'Stored assignment', 'Stored exclusion and pending choices']);
-  snapshot.providers = [optCoverage, abCoverage, vwoCoverage];
+  const legalZoomCoverage = coverage('legalzoom', ['Site-specific stored assignments', 'Stored variant labels']);
+  snapshot.providers = [optCoverage, abCoverage, vwoCoverage, legalZoomCoverage];
 
   function record(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -69,7 +75,7 @@ export function collectPageSnapshot(): CollectorSnapshot {
     if (cov.availability !== 'error') cov.availability = 'partial';
   }
   function evidence(provider: ProviderId, source: Evidence['source'], summary: string, fields: Evidence['fields'], limitations: string[] = []): Evidence {
-    return { id: provider + ':e:' + (++evidenceSequence), source, observedAt: startedAt, summary, fields: { adapterVersion: '0.2.0', ...fields }, limitations };
+    return { id: provider + ':e:' + (++evidenceSequence), source, observedAt: startedAt, summary, fields: { adapterVersion: provider === 'legalzoom' ? '0.2.1' : '0.2.0', ...fields }, limitations };
   }
   function base(provider: ProviderId, campaignId: string, scope: 'current' | 'historical' | 'stored'): Finding {
     return {
@@ -85,7 +91,7 @@ export function collectPageSnapshot(): CollectorSnapshot {
   }
   function add(cov: ProviderCoverage, finding: Finding): boolean {
     const bytes = size(finding);
-    if (cov.count >= limits[cov.provider] || snapshot.findings.length >= MAX_FINDINGS || providerBytes[cov.provider] + bytes > 32 * 1024) {
+    if (cov.count >= limits[cov.provider] || snapshot.findings.length >= MAX_FINDINGS || providerBytes[cov.provider] + bytes > providerByteBudget) {
       truncate(cov);
       return false;
     }
@@ -449,10 +455,89 @@ export function collectPageSnapshot(): CollectorSnapshot {
     problem(vwoCoverage, 'Page-accessible cookies could not be read; stored assignment coverage is unavailable.');
   }
   note(vwoCoverage.limitations, 'Only page-accessible, allowlisted cookies in the supported numeric formats were inspected.');
+
+  // Site-specific convention observed on LegalZoom. A cookie label is not a
+  // vendor identity, runtime assignment, numeric variation ID, or exposure event.
+  if (isLegalZoom) {
+    try {
+      let cookies = document.cookie;
+      if (typeof cookies !== 'string') throw new Error('Unavailable');
+      if (cookies.length > 65536) {
+        const bounded = cookies.slice(0, 65536);
+        cookies = bounded.slice(0, Math.max(0, bounded.lastIndexOf(';')));
+        truncate(legalZoomCoverage);
+      }
+      const grouped = new Map<string, { finding: Finding; variants: Set<string> }>();
+      let cookieCount = 0;
+      for (const entry of cookies.split(';')) {
+        if (++cookieCount > 512) { truncate(legalZoomCoverage); break; }
+        const separator = entry.indexOf('=');
+        if (separator < 0) continue;
+        const name = entry.slice(0, separator).trim();
+        if (!name.startsWith('test_segment_exp-') && !name.startsWith('test_segment_experiment-')) continue;
+        signature(legalZoomCoverage);
+        const campaignId = name.slice('test_segment_'.length);
+        if (campaignId.length > 128 || !/^(?:exp|experiment)-[A-Za-z0-9][A-Za-z0-9_-]*$/.test(campaignId)
+          || /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(campaignId)) {
+          problem(legalZoomCoverage, 'A recognized site cookie had an unsupported campaign key; its contents were omitted.');
+          continue;
+        }
+        const encodedValue = entry.slice(separator + 1).trim();
+        if (encodedValue.length > 64) {
+          problem(legalZoomCoverage, 'A recognized site cookie exceeded the supported variant-label limit; its value was omitted.');
+          continue;
+        }
+        let variantName: string;
+        try { variantName = decodeURIComponent(encodedValue); }
+        catch {
+          problem(legalZoomCoverage, 'A recognized site cookie had malformed encoding; its value was omitted.');
+          continue;
+        }
+        if (!/^(?:Control|Variation (?:0|[1-9][0-9]{0,8}))$/.test(variantName)) {
+          problem(legalZoomCoverage, 'A recognized site cookie had an unsupported variant label; its value was omitted.');
+          continue;
+        }
+        let group = grouped.get(campaignId);
+        if (!group) {
+          if (grouped.size >= limits.legalzoom) { truncate(legalZoomCoverage); continue; }
+          const finding = base('legalzoom', campaignId, 'stored');
+          finding.name = campaignId;
+          finding.status = 'stored';
+          finding.providerStatus = 'stored_evidence';
+          finding.limitations.push('The cookie convention does not identify the underlying vendor or establish current-page participation.');
+          finding.limitations.push('Only a stored label is available; campaign kind, numeric variation ID, application, and exposure are unknown.');
+          group = { finding, variants: new Set<string>() };
+          grouped.set(campaignId, group);
+        }
+        if (group.variants.has(variantName)) continue;
+        if (group.finding.evidence.length >= 8) { truncate(legalZoomCoverage); continue; }
+        group.variants.add(variantName);
+        group.finding.evidence.push(evidence('legalzoom', 'cookie', 'A stored variant label from the LegalZoom site-cookie convention.', {
+          scope: 'stored', campaignId, variantId: null, variantName,
+          cookieFamily: 'legalzoom_test_segment', assignment: 'yes',
+        }, ['The cookie name supplies the campaign key; the decoded value supplies only a variant label.']));
+      }
+      for (const group of grouped.values()) {
+        const variants = [...group.variants];
+        group.finding.variantName = variants.length === 1 ? variants[0] : null;
+        if (variants.length > 1) {
+          group.finding.status = 'conflicting';
+          group.finding.providerStatus = 'conflicting_stored_evidence';
+          group.finding.limitations.push('Cookies with the same campaign key contain different labels; no variant is selected. Cookie path and domain provenance are unavailable.');
+        }
+        add(legalZoomCoverage, group.finding);
+      }
+      if (legalZoomCoverage.detected) legalZoomCoverage.availability = legalZoomCoverage.errors.length || legalZoomCoverage.limitations.some(x => x.includes('budget')) ? 'partial' : 'ready';
+    } catch {
+      problem(legalZoomCoverage, 'Page-accessible cookies could not be read; LegalZoom stored assignment coverage is unavailable.');
+    }
+  }
+  note(legalZoomCoverage.limitations, 'This site-specific adapter is limited to legalzoom.com and its subdomains. It does not identify an experimentation vendor.');
+  note(legalZoomCoverage.limitations, 'Only test_segment_exp-* and test_segment_experiment-* cookies with Control or Variation integer labels are supported.');
   for (const cov of snapshot.providers) {
     note(cov.limitations, 'Snapshot of the top-level document only; server-side and inaccessible decisions are outside coverage.');
     let bytes = snapshot.findings.filter(item => item.provider === cov.provider).reduce((total, item) => total + size(item), 0);
-    while (bytes > 32 * 1024) {
+    while (bytes > providerByteBudget) {
       let index = snapshot.findings.length - 1;
       while (index >= 0 && snapshot.findings[index].provider !== cov.provider) index--;
       if (index < 0) break;

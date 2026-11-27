@@ -1,6 +1,6 @@
 # Experiment Inspector
 
-Version 0.2.0 alpha. A Chrome extension that reads existing experiment assignment evidence from the page you choose to inspect.
+Version 0.2.1 alpha. A Chrome extension that reads existing experiment assignment evidence from the page you choose to inspect.
 
 The package contains a prebuilt extension in `dist/`, TypeScript and React source, the specification, synthetic test pages, and reproducible build and test scripts.
 
@@ -16,15 +16,22 @@ Opening the popup grants temporary access to that tab and starts a scan. **Refre
 
 You do not need Node.js or npm to load the prebuilt extension. Chrome 120 or later is required. The alpha is not published in the Chrome Web Store.
 
-## What the first three adapters inspect
+### Update an existing installation
+
+Download the latest repository ZIP, replace the contents of the **same `dist` folder you originally loaded**, and click **Reload** on Experiment Inspector in `chrome://extensions`. Reopen the popup and check that its badge says **ALPHA 0.2.1**, then refresh the scan. Keeping the same extension folder preserves its local saved reports.
+
+## Supported sources
 
 | Provider | Existing evidence read | Interpretation |
 | --- | --- | --- |
 | Optimizely Web | Experiment states, relevant campaign holdback where available, historical variation map | Current assignment and explicit holdback remain separate from rendering or exposure. Historical mappings stay historical. |
 | AB Tasty | Current-page campaign map, campaign results, already-recorded execution events | Preserve accepted, pending, rejected, redirected, and conflicting states. Personalizations and patches do not automatically count as experiments. |
 | VWO / Wingify | Recognized legacy and current assignment, exclusion, and pending-choice cookies | Stored evidence with unknown current activity. Conflicting aliases remain conflicting. Campaign kind stays unknown. |
+| LegalZoom site cookies | On `legalzoom.com` and its subdomains, recognized `test_segment_exp-…` and `test_segment_experiment-…` cookie names with `Control` or `Variation N` labels | Stored assignment evidence. Decode the known label, preserve the campaign slug, and keep current participation, campaign kind, and underlying vendor unknown. |
 
 The extension can display several providers and several findings on one page. Its participating-experiment count includes only current experiment records with supported participation evidence. A vendor signature alone appears in coverage, not as a fabricated assignment.
+
+The **Sources** count includes vendor adapters and supported site-specific cookie formats. A `test_segment_` name does not identify Segment, Optimizely, or another vendor. LegalZoom cookie evidence appears under **Stored records**; those cookies alone do not establish that the user is currently participating in four active experiments.
 
 These adapters have been checked against controlled synthetic fixtures. Compatibility with actual vendor deployments still requires controlled live validation. See `VALIDATION.md` for the exact checks completed and remaining.
 
@@ -35,7 +42,7 @@ These adapters have been checked against controlled synthetic fixtures. Compatib
 - Snapshot evidence cannot prove that a change rendered, remained visible, affected a price, or was seen by a person.
 - Scans do not force variants, create assignments, evaluate unused flags, grant consent, register ongoing vendor callbacks, or emit tracking events.
 - Names are shown only when the provider supplies them. Unknown states stay unknown.
-- Cookie support is intentionally narrow. This alpha accepts simple numeric VWO combination values; compound and malformed formats are reported as unsupported.
+- Cookie support is intentionally narrow. This alpha accepts simple numeric VWO combination values and the recognized LegalZoom variant labels above. Compound, malformed, and unknown formats are reported as unsupported without returning their raw values.
 - The maximum is 100 findings and a 128 KiB normalized report, with a fair bounded budget for each adapter. Truncation is reported.
 - Scans have a three-second wait limit. The extension cannot interrupt arbitrary synchronous code inside a page's vendor getter.
 - Save up to 20 local reports. Delete an older report before saving another. No report is removed automatically to make space.

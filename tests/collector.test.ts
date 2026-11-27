@@ -5,10 +5,11 @@ import { build } from 'esbuild';
 import { collectPageSnapshot } from '../src/collector';
 import { validateSnapshot } from '../src/validate';
 
-type PageOptions = { globals?: Record<string, unknown>; cookies?: string; scripts?: string[]; cookieError?: boolean };
+type PageOptions = { globals?: Record<string, unknown>; cookies?: string; scripts?: string[]; cookieError?: boolean; url?: string };
 
 function environment(options: PageOptions = {}) {
-  const location = { href: 'https://shop.example.test/checkout?private=keep-transient#cart', origin: 'https://shop.example.test' };
+  const url = new URL(options.url ?? 'https://shop.example.test/checkout?private=keep-transient#cart');
+  const location = { href: url.href, origin: url.origin };
   const window = { ...options.globals, location };
   const document = {
     scripts: (options.scripts ?? []).map(src => ({ src })),
@@ -225,4 +226,108 @@ test('bundled injectable collector executes with no module closure or callback r
   const validated = validateSnapshot(JSON.parse(JSON.stringify(result)));
   assert.equal(validated.findings.length, 2);
   assert.equal(forbiddenCalls, 0);
+});
+
+test('LegalZoom site cookies expose four decoded labels without fabricated numeric IDs or current participation', () => {
+  const result = scan({ url: 'https://www.legalzoom.com/business/business-formation/?private=keep-transient', cookies: [
+    'test_segment_exp-checkout-layout=Control',
+    'test_segment_exp-package-copy=Variation%201',
+    'test_segment_exp-service-options=Variation%201',
+    'test_segment_experiment-offer-model=Variation%201',
+    'session=SECRET_SESSION_DO_NOT_COPY', 'tdid=SECRET_VISITOR_DO_NOT_COPY',
+  ].join('; ') });
+  const findings = result.findings.filter(item => item.provider === 'legalzoom');
+  assert.equal(findings.length, 4);
+  assert.deepEqual(findings.map(item => item.variantName), ['Control', 'Variation 1', 'Variation 1', 'Variation 1']);
+  assert.equal(findings[0].campaignId, 'exp-checkout-layout');
+  assert.ok(findings.every(item => item.name === item.campaignId && item.variantId === null && item.kind === 'unknown' && item.status === 'stored'));
+  assert.ok(findings.every(item => [item.activity, item.exclusion, item.holdback, item.application, item.exposure].every(value => value === 'unknown')));
+  assert.ok(findings.every(item => item.evidence[0].fields.adapterVersion === '0.2.1' && item.evidence[0].fields.scope === 'stored'));
+  assert.equal(result.providers.find(item => item.provider === 'legalzoom')!.availability, 'ready');
+  assert.ok(result.providers.filter(item => item.provider !== 'legalzoom').every(item => !item.detected));
+  assert.doesNotMatch(JSON.stringify(result), /SECRET_SESSION|SECRET_VISITOR|Variation%201|tdid/);
+});
+
+test('LegalZoom convention is limited to the exact site and its subdomains', () => {
+  const cookies = 'test_segment_exp-checkout-layout=Variation%202';
+  for (const host of ['legalzoom.com', 'www.legalzoom.com', 'checkout.legalzoom.com']) {
+    assert.equal(scan({ url: `https://${host}/`, cookies }).findings[0].variantName, 'Variation 2');
+  }
+  for (const host of ['legalzoom.com.evil.test', 'evillegalzoom.com', 'legalzoom.test', 'shop.example.test']) {
+    const result = scan({ url: `https://${host}/`, cookies });
+    assert.equal(result.findings.length, 0);
+    assert.equal(result.providers.find(item => item.provider === 'legalzoom')!.detected, false);
+  }
+});
+
+test('unsupported LegalZoom names, values, and encoding retain coverage uncertainty without returning their contents', () => {
+  const result = scan({ url: 'https://www.legalzoom.com/', cookies: [
+    'test_segment_exp-valid=Variation%200',
+    'test_segment_exp-malformed=%E0%A4%A',
+    'test_segment_exp-double-encoded=Variation%25201',
+    'test_segment_exp-unknown=SECRET_PERSONAL_VALUE',
+    'test_segment_exp-email=private@example.test',
+    'test_segment_exp-url=https%3A%2F%2Fprivate.example.test%2Fsecret',
+    'test_segment_exp-leading-zero=Variation%2001',
+    'test_segment_exp-long=' + 'SECRET'.repeat(100),
+    'test_segment_exp-' + 'a'.repeat(129) + '=Control',
+    'test_segment_exp-123e4567-e89b-12d3-a456-426614174000=Control',
+    'test_segment_exp-bad%2Fkey=Control',
+    '_vis_opt_exp_101_combi=2',
+  ].join('; ') });
+  const findings = result.findings.filter(item => item.provider === 'legalzoom');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].variantName, 'Variation 0');
+  const coverage = result.providers.find(item => item.provider === 'legalzoom')!;
+  assert.equal(coverage.detected, true);
+  assert.equal(coverage.availability, 'partial');
+  assert.ok(coverage.errors.length > 0);
+  assert.equal(result.findings.find(item => item.provider === 'vwo')!.variantId, '2');
+  assert.doesNotMatch(JSON.stringify(result), /SECRET|private@example|private\.example|123e4567|%E0|%2520|a{129}/);
+});
+
+test('duplicate LegalZoom labels deduplicate but differing labels preserve a conflict after repeated matching cookies', () => {
+  const result = scan({ url: 'https://www.legalzoom.com/', cookies: [
+    ...Array.from({ length: 12 }, () => 'test_segment_exp-checkout-layout=Control'),
+    'test_segment_exp-checkout-layout=Variation%201',
+    'test_segment_exp-package-copy=Variation%202',
+    'test_segment_exp-package-copy=Variation%202',
+  ].join('; ') });
+  const conflict = result.findings.find(item => item.campaignId === 'exp-checkout-layout')!;
+  assert.equal(conflict.status, 'conflicting');
+  assert.equal(conflict.variantName, null);
+  assert.equal(conflict.variantId, null);
+  assert.deepEqual(conflict.evidence.map(item => item.fields.variantName), ['Control', 'Variation 1']);
+  const matching = result.findings.find(item => item.campaignId === 'exp-package-copy')!;
+  assert.equal(matching.status, 'stored');
+  assert.equal(matching.variantName, 'Variation 2');
+  assert.equal(matching.evidence.length, 1);
+});
+
+test('large LegalZoom cookie sets leave bounded capacity for every other adapter', () => {
+  const states = Object.fromEntries(Array.from({ length: 80 }, (_, index) => [String(index + 1), {
+    id: index + 1, variation: { id: index + 101 }, isActive: true, isInExperimentHoldback: false,
+  }]));
+  const ab = Object.fromEntries(Array.from({ length: 80 }, (_, index) => [String(index + 1), { type: 'ab', status: 'accepted', variationID: index + 1 }]));
+  const cookies = [
+    ...Array.from({ length: 80 }, (_, index) => `test_segment_exp-layout-${index}=Variation%201`),
+    ...Array.from({ length: 80 }, (_, index) => `_vis_opt_exp_${index + 1}_combi=2`),
+  ].join('; ');
+  const result = scan({ url: 'https://www.legalzoom.com/', globals: { optimizely: opt(states), ABTasty: { getTestsOnPage: () => ab } }, cookies });
+  assert.ok(result.truncated);
+  assert.ok(result.findings.length <= 100);
+  assert.ok(new TextEncoder().encode(JSON.stringify(result)).length <= 128 * 1024);
+  for (const provider of ['optimizely', 'abtasty', 'vwo', 'legalzoom']) {
+    const count = result.findings.filter(item => item.provider === provider).length;
+    assert.ok(count > 0 && count <= 25, `${provider} lost its bounded share`);
+  }
+});
+
+test('LegalZoom cookie-access errors leave valid runtime findings intact and omit exception details', () => {
+  const result = scan({ url: 'https://www.legalzoom.com/', cookieError: true, globals: { optimizely: opt({
+    '101': { id: '101', variation: { id: '201' }, isActive: true, isInExperimentHoldback: false },
+  }) } });
+  assert.equal(result.findings[0].provider, 'optimizely');
+  assert.equal(result.providers.find(item => item.provider === 'legalzoom')!.availability, 'error');
+  assert.doesNotMatch(JSON.stringify(result), /secret cookie error/);
 });

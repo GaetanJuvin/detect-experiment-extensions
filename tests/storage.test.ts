@@ -48,3 +48,18 @@ test('storage preserves unsupported data instead of silently overwriting it', as
   await assert.rejects(() => saveReport(reportFixture()));
   assert.equal((mock.values.experimentInspectorReportsV1 as any[])[0].report.schemaVersion, 99);
 });
+
+test('opening saved reports after an upgrade preserves their original version and coverage', async () => {
+  const mock = storageMock();
+  const legacy = reportFixture();
+  mock.values.experimentInspectorReportsV1 = [{ savedAt: legacy.finishedAt, report: legacy }];
+  const reopened = (await loadSavedReports())[0].report;
+  assert.equal(reopened.extensionVersion, '0.2.0');
+  assert.equal(reopened.providers.length, 3);
+  assert.deepEqual(reopened.findings, legacy.findings);
+  const current = { ...legacy, id: 'current-scan', extensionVersion: '0.2.1' };
+  const saved = await saveReport(current);
+  assert.equal(saved.find(record => record.report.id === 'current-scan')!.report.extensionVersion, '0.2.1');
+  assert.equal(saved.find(record => record.report.id === legacy.id)!.report.extensionVersion, '0.2.0');
+  assert.throws(() => normalizeReportForExport({ ...legacy, extensionVersion: '99.0.0' }), /Unsupported report version/);
+});

@@ -3,7 +3,7 @@ import { validateSnapshot } from './validate';
 import type { CollectorSnapshot, ProviderCoverage, ScanReport } from './shared/types';
 
 const DEADLINE_MS = 3000;
-const EXTENSION_VERSION = '0.2.0';
+const EXTENSION_VERSION = '0.2.1';
 
 function pageContext() {
   return { url: window.location.href, timeOrigin: performance.timeOrigin };
@@ -39,6 +39,7 @@ function emptyProviders(): ProviderCoverage[] {
     { provider: 'optimizely', label: 'Optimizely Web' },
     { provider: 'abtasty', label: 'AB Tasty' },
     { provider: 'vwo', label: 'VWO / Wingify' },
+    { provider: 'legalzoom', label: 'LegalZoom site cookies' },
   ].map(p => ({ ...p, detected: false, availability: 'error', capabilities: [], limitations: [], errors: ['Inspection did not complete.'], count: 0 } as ProviderCoverage));
 }
 

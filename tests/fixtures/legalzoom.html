@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>Synthetic LegalZoom cookie fixture</title>
+  <style>
+    body { max-width: 760px; margin: 64px auto; padding: 0 24px; font: 16px/1.6 system-ui, sans-serif; color: #18314d; }
+    .label { color: #125dcc; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+    code { background: #edf3fb; padding: 2px 5px; border-radius: 4px; }
+    li { margin: 8px 0; }
+  </style>
+</head>
+<body>
+  <p class="label">Synthetic test fixture</p>
+  <h1>Four stored assignment labels</h1>
+  <p>These campaign names and cookie values are invented test data. The fixture reproduces a reported cookie naming convention without copying a real browser session. No vendor library is loaded.</p>
+  <p>The browser smoke test serves this file from memory at a LegalZoom-shaped URL, with outgoing requests blocked. It does not fetch the live website.</p>
+  <ul>
+    <li><code>exp-checkout-layout</code>: Control</li>
+    <li><code>exp-offer-copy</code>: Variation 1</li>
+    <li><code>exp-service-card</code>: Variation 1</li>
+    <li><code>experiment-flow-order</code>: Variation 1</li>
+  </ul>
+  <p>These stored labels do not establish the underlying vendor, current participation, application, or exposure.</p>
+  <script>
+    window.__fixture = {
+      synthetic: true,
+      label: 'legalzoom-cookie-format',
+      ready: false,
+      sideEffects: { activation: 0, tracking: 0, callbacks: 0 },
+    };
+    for (const [name, value] of [
+      ['test_segment_exp-checkout-layout', 'Control'],
+      ['test_segment_exp-offer-copy', 'Variation%201'],
+      ['test_segment_exp-service-card', 'Variation%201'],
+      ['test_segment_experiment-flow-order', 'Variation%201'],
+      ['synthetic_session', 'SYNTHETIC_LEGALZOOM_SESSION_SECRET_NEVER_EXPORT'],
+      ['test_segment_visitor', 'SYNTHETIC_LEGALZOOM_VISITOR_SECRET_NEVER_EXPORT'],
+    ]) document.cookie = name + '=' + value + '; Path=/; SameSite=Lax';
+    localStorage.setItem('synthetic-unrelated-value', 'SYNTHETIC_LEGALZOOM_STORAGE_SECRET_NEVER_EXPORT');
+    window.__fixture.ready = true;
+  </script>
+</body>
+</html>
