@@ -9,7 +9,9 @@ Checked November 26, 2026. This update adds the requested visible red toolbar ba
 | Type checking | Passed | Source and tests |
 | Automated tests | **63 passed, 0 failed, 0 skipped** | 10 badge worker, 18 collector, 15 validator, 12 coordinator, 6 storage, and 2 popup integration tests |
 | Packaged build | Passed | Source rebuilt into committed `dist/`; permissions unchanged |
-| Updated browser smoke suite | Awaiting GitHub Actions | 19 checks, including eight new badge regressions |
+| Updated browser smoke suite | **19 passed** | Real Chrome 159.0.8154.6, including eight new badge regressions |
+
+Both CI jobs passed in [workflow run 45916460236](https://github.com/GaetanJuvin/detect-experiment-extensions/actions/runs/45916460236) for implementation commit [`152fbe6`](https://github.com/GaetanJuvin/detect-experiment-extensions/commit/152fbe64624f3a00cf0a7780aaf4355b2c7a8ab0). The source job also confirmed that committed `dist/` matches a fresh build.
 
 The worker tests cover the red background and white text, the `99+` cap, independent tabs, strict popup-only message validation, cancellation, stale scan tokens, navigation during pending Chrome writes, newer scans overtaking older writes, idle worker restart, startup cleanup races, and recovery after rejected Chrome API writes. Coordinator tests verify that completed scans retain their badges after popup closure, rejected document snapshots clear their own token, and aborted scans clear tokens that arrive late.
 
